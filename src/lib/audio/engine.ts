@@ -25,6 +25,7 @@ export type Track = {
   limiterThreshold: number;
   sidechain: boolean;
   sidechainAmount: number;
+  sidechainTrigger: string; // track id or "mix"
   // recording metadata
   recordedAt: number;
   color: string;
@@ -64,7 +65,7 @@ export class AudioEngine {
   ctx: AudioContext;
   masterGain: GainNode;
   masterAnalyser: AnalyserNode;
-  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode; limiter?: DynamicsCompressorNode; sidechainGain?: GainNode }>();
+  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode; limiter?: DynamicsCompressorNode; sidechainGain?: GainNode; analyser?: AnalyserNode }>();
 
   constructor() {
     this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)({
@@ -171,9 +172,12 @@ export class AudioEngine {
     limiter.connect(sidechainGain);
     sidechainGain.connect(pan);
     pan.connect(gain);
-    gain.connect(this.masterGain);
+    const analyser = this.ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    gain.connect(analyser);
+    analyser.connect(this.masterGain);
 
-    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry, chorusGain, sat, limiter, sidechainGain });
+    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry, chorusGain, sat, limiter, sidechainGain, analyser });
     return { low, mid, high };
   }
 

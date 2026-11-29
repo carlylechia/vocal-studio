@@ -15,6 +15,7 @@ import { AcapellaPanel } from "./AcapellaPanel";
 import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
 import { PianoRoll } from "./PianoRoll";
+import { SpectrumAnalyzer } from "./SpectrumAnalyzer";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
@@ -60,7 +61,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -72,6 +73,9 @@ export default function Studio() {
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const historyRef = useRef<{ tracks: Track[]; master: MasterSettings; projectName: string }[]>([]);
+  const historyIndexRef = useRef(-1);
+  const isRestoringRef = useRef(false);
   const [recordingTargetId, setRecordingTargetId] = useState<string | null>(null);
   const recordingTargetRef = useRef<string | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -124,6 +128,7 @@ export default function Studio() {
         limiterThreshold: -1,
         sidechain: false,
         sidechainAmount: 0.8,
+        sidechainTrigger: "mix",
           recordedAt: Date.now(),
           color: COLORS[tracks.length % COLORS.length],
         };
@@ -193,18 +198,23 @@ export default function Studio() {
       // sidechain ducking
       const eng = engineRef.current;
       if (eng) {
-        const data = new Uint8Array(eng.masterAnalyser.frequencyBinCount);
-        eng.masterAnalyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) { const v = (data[i]-128)/128; sum += v*v; }
-        const level = Math.sqrt(sum/data.length);
         tracks.forEach((t) => {
           if (!t.sidechain) return;
           const node = eng.trackNodes.get(t.id);
-          if (node?.sidechainGain) {
-            const duck = 1 - t.sidechainAmount * Math.min(1, level * 3);
-            node.sidechainGain.gain.setTargetAtTime(Math.max(0.1, duck), now, 0.02);
+          if (!node?.sidechainGain) return;
+          let analyser: AnalyserNode | null = null;
+          if (t.sidechainTrigger === "mix") analyser = eng.masterAnalyser;
+          else {
+            const trigNode = eng.trackNodes.get(t.sidechainTrigger);
+            analyser = trigNode?.analyser ?? eng.masterAnalyser;
           }
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) { const v = (data[i]-128)/128; sum += v*v; }
+          const level = Math.sqrt(sum/data.length);
+          const duck = 1 - t.sidechainAmount * Math.min(1, level * 3);
+          node.sidechainGain.gain.setTargetAtTime(Math.max(0.1, duck), now, 0.02);
         });
       }
       const maxDur = Math.max(...tracks.map((t) => t.buffer?.duration ?? 0), 0);
@@ -267,6 +277,7 @@ export default function Studio() {
       limiterThreshold: -1,
       sidechain: false,
       sidechainAmount: 0.8,
+      sidechainTrigger: "mix",
       recordedAt: Date.now(),
       color: COLORS[tracks.length % COLORS.length],
     };
@@ -312,6 +323,7 @@ export default function Studio() {
         limiterThreshold: -1,
         sidechain: false,
         sidechainAmount: 0.8,
+        sidechainTrigger: "mix",
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -454,6 +466,48 @@ export default function Studio() {
     setProjectId(null);
   }, [tracks]);
 
+  const restoreSnapshot = useCallback((snap: { tracks: Track[]; master: MasterSettings; projectName: string }) => {
+    isRestoringRef.current = true;
+    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+    const ctx = engineRef.current?.ctx;
+    const restored: Track[] = snap.tracks.map((t) => ({ ...t }));
+    if (ctx) {
+      restored.forEach((t) => { if (t.buffer) engineRef.current?.createTrackGraph(t); });
+    }
+    setTracks(restored);
+    setMaster(snap.master);
+    setProjectName(snap.projectName);
+    setTimeout(() => { isRestoringRef.current = false; }, 0);
+  }, [tracks]);
+
+  const pushHistory = useCallback(() => {
+    if (isRestoringRef.current) return;
+    const snap = { tracks: tracks.map((t) => ({ ...t })), master: { ...master }, projectName };
+    // trim redo branch
+    historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
+    historyRef.current.push(snap);
+    historyIndexRef.current = historyRef.current.length - 1;
+  }, [tracks, master, projectName]);
+
+  const undo = useCallback(() => {
+    if (historyIndexRef.current <= 0) return;
+    historyIndexRef.current -= 1;
+    restoreSnapshot(historyRef.current[historyIndexRef.current]);
+  }, [restoreSnapshot]);
+
+  const redo = useCallback(() => {
+    if (historyIndexRef.current >= historyRef.current.length - 1) return;
+    historyIndexRef.current += 1;
+    restoreSnapshot(historyRef.current[historyIndexRef.current]);
+  }, [restoreSnapshot]);
+
+  // debounced history push
+  useEffect(() => {
+    if (isRestoringRef.current) return;
+    const t = setTimeout(() => pushHistory(), 600);
+    return () => clearTimeout(t);
+  }, [tracks, master, projectName, pushHistory]);
+
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];
     const buf = await renderMix(playable, master);
@@ -474,6 +528,8 @@ export default function Studio() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <button onClick={undo} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10" title="Undo">↶ Undo</button>
+          <button onClick={redo} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10" title="Redo">↷ Redo</button>
           <button
             onClick={aiSoundEngineer}
             disabled={aiEngineerBusy || tracks.length === 0}
@@ -593,6 +649,7 @@ export default function Studio() {
               ["midi", "Vocal→MIDI"],
               ["drums", "Beatbox→Drums"],
               ["piano", "Piano Roll"],
+              ["analyzer", "Spectrum"],
               ["ai", "AI Assist"],
             ] as const
           ).map(([k, label]) => (
@@ -633,6 +690,7 @@ export default function Studio() {
           {tab === "midi" && <VocalToMidi tracks={tracks} />}
           {tab === "drums" && <BeatboxToDrums tracks={tracks} />}
           {tab === "piano" && <PianoRoll />}
+          {tab === "analyzer" && <SpectrumAnalyzer />}
           {tab === "ai" && <AIPanel tracks={tracks} />}
         </main>
       </div>

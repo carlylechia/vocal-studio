@@ -32,7 +32,22 @@ export function Mixer({
             Sidechain
           </label>
           {t.sidechain && (
-            <Knob label="SC Amt" value={t.sidechainAmount} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { sidechainAmount: v })} />
+            <>
+              <label className="block text-xs text-[#8a90a2] mt-1">
+                Trigger
+                <select
+                  value={t.sidechainTrigger}
+                  onChange={(e) => onUpdate(t.id, { sidechainTrigger: e.target.value })}
+                  className="w-full bg-[#0b0d12] border border-white/10 rounded px-1 py-0.5 mt-0.5"
+                >
+                  <option value="mix">Mix (master)</option>
+                  {tracks.filter((x) => x.id !== t.id).map((x) => (
+                    <option key={x.id} value={x.id}>{x.name}</option>
+                  ))}
+                </select>
+              </label>
+              <Knob label="SC Amt" value={t.sidechainAmount} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { sidechainAmount: v })} />
+            </>
           )}
           <div className="mt-2">
             <div className="text-xs text-[#8a90a2]">Gain</div>

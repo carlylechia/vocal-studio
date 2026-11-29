@@ -25,6 +25,7 @@ export type ProjectTrack = {
   limiterThreshold: number;
   sidechain: boolean;
   sidechainAmount: number;
+  sidechainTrigger: string;
   buffer: Blob | null;
 };
 
@@ -118,6 +119,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     limiterThreshold: t.limiterThreshold,
     sidechain: t.sidechain,
     sidechainAmount: t.sidechainAmount,
+    sidechainTrigger: t.sidechainTrigger,
     buffer: t.buffer ? audioBufferToWav(t.buffer) : null,
   };
 }
@@ -151,6 +153,7 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     limiterThreshold: pt.limiterThreshold,
     sidechain: pt.sidechain,
     sidechainAmount: pt.sidechainAmount,
+    sidechainTrigger: pt.sidechainTrigger,
     recordedAt: Date.now(),
     color: pt.color,
   };
