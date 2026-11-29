@@ -16,6 +16,7 @@ import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
+import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
 import { SettingsModal } from "./SettingsModal";
 
 const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6", "#a78bfa"];
@@ -59,11 +60,18 @@ export default function Studio() {
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
   const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectName, setProjectName] = useState("Untitled Project");
   const [level, setLevel] = useState(0);
   const [importStatus, setImportStatus] = useState("");
   const [importBusy, setImportBusy] = useState(false);
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [recordingTargetId, setRecordingTargetId] = useState<string | null>(null);
+  const recordingTargetRef = useRef<string | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const playStartRef = useRef(0);
   const rafRef = useRef<number>(0);
@@ -75,28 +83,52 @@ export default function Studio() {
     recorderRef.current = new MicRecorder(eng.ctx);
     recorderRef.current.onStop = async (blob, dur) => {
       const buf = await recorderRef.current!.blobToBuffer(blob, eng.ctx);
-      const t: Track = {
-        id: newId(),
-        name: `Take ${tracks.length + 1}`,
-        buffer: buf,
-        gain: 1,
-        pan: 0,
-        mute: false,
-        solo: false,
-        eqLow: 0,
-        eqMid: 0,
-        eqHigh: 0,
-        reverb: 0.15,
-        delay: 0,
-        delayTime: 0.3,
-        delayFeedback: 0.35,
-        recordedAt: Date.now(),
-        color: COLORS[tracks.length % COLORS.length],
-      };
-      setTracks((prev) => [...prev, t]);
-      eng.createTrackGraph(t);
+      const target = recordingTargetRef.current;
+      if (target) {
+        setTracks((prev) =>
+          prev.map((t) => {
+            if (t.id !== target) return t;
+            const next = { ...t, buffer: buf, kind: "vocal" as const };
+            if (t.buffer) {
+              // reuse graph
+            } else {
+              eng.createTrackGraph(next);
+            }
+            eng.updateTrack(next);
+            return next;
+          })
+        );
+      } else {
+        const t: Track = {
+          id: newId(),
+          name: `Take ${tracks.length + 1}`,
+          kind: "vocal",
+          buffer: buf,
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+          eqLow: 0,
+          eqMid: 0,
+          eqHigh: 0,
+          reverb: 0.15,
+          delay: 0,
+          delayTime: 0.3,
+          delayFeedback: 0.35,
+          chorus: 0,
+          chorusRate: 0.8,
+          chorusDepth: 0.003,
+          saturation: 0,
+          recordedAt: Date.now(),
+          color: COLORS[tracks.length % COLORS.length],
+        };
+        setTracks((prev) => [...prev, t]);
+        eng.createTrackGraph(t);
+      }
       setIsRecording(false);
       setIsPaused(false);
+      setRecordingTargetId(null);
+      recordingTargetRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -107,8 +139,14 @@ export default function Studio() {
     return () => clearInterval(iv);
   }, [isRecording]);
 
-  const startRecord = useCallback(async () => {
+  useEffect(() => {
+    listProjects().then(setProjects).catch(() => {});
+  }, []);
+
+  const startRecord = useCallback(async (targetId?: string) => {
     await engineRef.current?.resume();
+    recordingTargetRef.current = targetId || null;
+    setRecordingTargetId(targetId || null);
     setIsRecording(true);
     setIsPaused(false);
     await recorderRef.current?.start();
@@ -183,10 +221,11 @@ export default function Studio() {
 
   const renameTrack = useCallback((id: string, name: string) => updateTrack(id, { name }), [updateTrack]);
 
-  const addTrack = useCallback(() => {
+  const addTrack = useCallback((kind: Track["kind"] = "vocal") => {
     const t: Track = {
       id: newId(),
       name: `Track ${tracks.length + 1}`,
+      kind: kind,
       buffer: null,
       gain: 1,
       pan: 0,
@@ -199,6 +238,10 @@ export default function Studio() {
       delay: 0,
       delayTime: 0.3,
       delayFeedback: 0.35,
+      chorus: 0,
+      chorusRate: 0.8,
+      chorusDepth: 0.003,
+      saturation: 0,
       recordedAt: Date.now(),
       color: COLORS[tracks.length % COLORS.length],
     };
@@ -224,6 +267,7 @@ export default function Studio() {
       const t: Track = {
         id: newId(),
         name: file.name.replace(/\.[^.]+$/, ""),
+        kind: "instrumental",
         buffer: buf,
         gain: 1,
         pan: 0,
@@ -236,6 +280,10 @@ export default function Studio() {
         delay: 0,
         delayTime: 0.3,
         delayFeedback: 0.35,
+        chorus: 0,
+        chorusRate: 0.8,
+        chorusDepth: 0.003,
+        saturation: 0,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -329,6 +377,55 @@ export default function Studio() {
     }
   }, [tracks.length]);
 
+  const refreshProjects = useCallback(async () => {
+    const ps = await listProjects();
+    setProjects(ps);
+  }, []);
+
+  const saveCurrentProject = useCallback(async () => {
+    const id = projectId || Math.random().toString(36).slice(2, 10);
+    const now = Date.now();
+    const existing = projects.find((p) => p.id === id);
+    const proj: Project = {
+      id,
+      name: projectName,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      master,
+      tracks: tracks.map(trackToProjectTrack),
+    };
+    await saveProject(proj);
+    setProjectId(id);
+    await refreshProjects();
+    setImportStatus("Project saved.");
+  }, [projectId, projectName, master, tracks, projects, refreshProjects]);
+
+  const loadProjectById = useCallback(async (id: string) => {
+    const proj = await loadProject(id);
+    if (!proj) return;
+    // remove old graphs
+    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+    const ctx = engineRef.current!.ctx;
+    const newTracks: Track[] = [];
+    for (const pt of proj.tracks) {
+      const t = await projectTrackToTrack(pt, ctx, engineRef.current);
+      newTracks.push(t);
+    }
+    setTracks(newTracks);
+    setMaster(proj.master);
+    setProjectName(proj.name);
+    setProjectId(proj.id);
+    setProjectsOpen(false);
+  }, [tracks]);
+
+  const newProject = useCallback(() => {
+    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+    setTracks([]);
+    setMaster(DEFAULT_MASTER);
+    setProjectName("Untitled Project");
+    setProjectId(null);
+  }, [tracks]);
+
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];
     const buf = await renderMix(playable, master);
@@ -357,6 +454,12 @@ export default function Studio() {
             {aiEngineerBusy ? "Engineering…" : "🎛 AI Sound Engineer"}
           </button>
           <button
+            onClick={() => setProjectsOpen(true)}
+            className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10"
+          >
+            📁 Projects
+          </button>
+          <button
             onClick={() => setSettingsOpen(true)}
             className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10"
           >
@@ -372,7 +475,7 @@ export default function Studio() {
       <div className="flex items-center gap-3 px-6 py-3 border-b border-white/5 bg-[#0d1017]">
         {!isRecording && (
           <button
-            onClick={startRecord}
+            onClick={() => startRecord()}
             className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-sm"
           >
             ● Record
@@ -418,13 +521,27 @@ export default function Studio() {
             e.target.value = "";
           }}
         />
-        <button
-          onClick={addTrack}
-          className="px-3 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm"
-          title="Add track"
-        >
-          + Track
-        </button>
+        <div className="relative">
+          <button
+            onClick={() => setAddMenuOpen((v) => !v)}
+            className="px-3 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm"
+            title="Add track"
+          >
+            + Track
+          </button>
+          {addMenuOpen && (
+            <div className="absolute right-0 mt-2 w-48 bg-[#141821] border border-white/10 rounded-lg shadow-lg z-50">
+              <button onClick={() => { addTrack("vocal"); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Add Vocal Track</button>
+              <button onClick={() => { addTrack("instrumental"); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Add Instrumental Track</button>
+              <button onClick={() => { fileInputRef.current?.click(); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Import Audio/Video</button>
+            </div>
+          )}
+        </div>
+        <input
+          value={projectName}
+          onChange={(e) => setProjectName(e.target.value)}
+          className="bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-xs w-40"
+        />
         <div className="flex-1 text-xs text-[#8a90a2]">
           {isRecording ? (isPaused ? "Paused" : "Recording…") : importStatus || `Playhead: ${playhead.toFixed(2)}s · ${tracks.length} track(s)`}
         </div>
@@ -475,6 +592,7 @@ export default function Studio() {
               onRename={renameTrack}
               onUpdate={updateTrack}
               onReorder={reorderTracks}
+              onRecordInto={(id) => startRecord(id)}
             />
           )}
           {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
@@ -489,6 +607,33 @@ export default function Studio() {
         </main>
       </div>
 
+      {projectsOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setProjectsOpen(false)}>
+          <div className="bg-[#141821] rounded-xl p-6 w-full max-w-lg border border-white/10" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-lg font-semibold">Projects</h2>
+              <button onClick={() => setProjectsOpen(false)} className="text-[#8a90a2] hover:text-white">✕</button>
+            </div>
+            <div className="flex gap-2 mb-4">
+              <button onClick={newProject} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10">New</button>
+              <button onClick={saveCurrentProject} className="px-3 py-1.5 text-sm rounded-md bg-[#7c5cff]">Save current</button>
+            </div>
+            <div className="max-h-64 overflow-y-auto scrollbar space-y-2">
+              {projects.length === 0 && <div className="text-[#8a90a2] text-sm">No saved projects.</div>}
+              {projects.map((p) => (
+                <div key={p.id} className="flex items-center gap-2 bg-[#0b0d12] rounded p-2 border border-white/10">
+                  <div className="flex-1">
+                    <div className="text-sm">{p.name}</div>
+                    <div className="text-xs text-[#8a90a2]">{new Date(p.updatedAt).toLocaleString()} · {p.tracks.length} tracks</div>
+                  </div>
+                  <button onClick={() => loadProjectById(p.id)} className="px-2 py-1 text-xs rounded bg-[#7c5cff]">Load</button>
+                  <button onClick={async () => { await deleteProject(p.id); await refreshProjects(); }} className="px-2 py-1 text-xs rounded bg-red-500/20 text-red-300">Del</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );

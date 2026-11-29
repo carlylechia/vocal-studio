@@ -1,8 +1,10 @@
 "use client";
 
+export type TrackKind = "vocal" | "instrumental" | "import";
 export type Track = {
   id: string;
   name: string;
+  kind: TrackKind;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1
@@ -16,6 +18,10 @@ export type Track = {
   delay: number;
   delayTime: number;
   delayFeedback: number;
+  chorus: number;
+  chorusRate: number;
+  chorusDepth: number;
+  saturation: number;
   // recording metadata
   recordedAt: number;
   color: string;
@@ -55,7 +61,7 @@ export class AudioEngine {
   ctx: AudioContext;
   masterGain: GainNode;
   masterAnalyser: AnalyserNode;
-  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode }>();
+  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode }>();
 
   constructor() {
     this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)({
@@ -97,7 +103,27 @@ export class AudioEngine {
     comp.attack.value = 0.01;
     comp.release.value = 0.15;
 
-    // reverb (convolver with generated impulse)
+    // saturation (waveshaper)
+    const sat = this.ctx.createWaveShaper();
+    sat.curve = this.makeSatCurve(t.saturation);
+    sat.oversample = "2x";
+
+    // chorus: delay + LFO
+    const chorusDelay = this.ctx.createDelay(0.05);
+    chorusDelay.delayTime.value = 0.015;
+    const chorusLFO = this.ctx.createOscillator();
+    chorusLFO.frequency.value = t.chorusRate || 0.8;
+    const chorusDepth = this.ctx.createGain();
+    chorusDepth.gain.value = (t.chorusDepth || 0.003);
+    chorusLFO.connect(chorusDepth);
+    chorusDepth.connect(chorusDelay.delayTime);
+    chorusLFO.start();
+    const chorusGain = this.ctx.createGain();
+    chorusGain.gain.value = t.chorus;
+    const chorusDry = this.ctx.createGain();
+    chorusDry.gain.value = 1;
+
+    // reverb
     const reverb = this.ctx.createConvolver();
     reverb.buffer = this.makeImpulse(2.0, 0.5);
     const reverbGain = this.ctx.createGain();
@@ -109,37 +135,42 @@ export class AudioEngine {
     delayFb.gain.value = t.delayFeedback;
     const delayGain = this.ctx.createGain();
     delayGain.gain.value = t.delay;
-    const delayOut = this.ctx.createGain();
     delay.connect(delayFb);
     delayFb.connect(delay);
-    delay.connect(delayOut);
-    delayOut.connect(delayGain);
+    delay.connect(delayGain);
 
-    // dry path
     const dry = this.ctx.createGain();
     dry.gain.value = 1;
-    // wet sum
     const wetSum = this.ctx.createGain();
 
-    low.connect(mid);
-    mid.connect(high);
-    high.connect(comp);
-    comp.connect(dry);
-    dry.connect(wetSum);
-    // reverb path
-    comp.connect(reverb);
-    reverb.connect(reverbGain);
-    reverbGain.connect(wetSum);
-    // delay path
-    comp.connect(delay);
-    delayGain.connect(wetSum);
+    // chain: eq -> comp -> sat -> (dry/chorus/reverb/delay) -> pan
+    low.connect(mid); mid.connect(high); high.connect(comp);
+    comp.connect(sat);
+    // chorus path
+    sat.connect(chorusDry); chorusDry.connect(wetSum);
+    sat.connect(chorusDelay); chorusDelay.connect(chorusGain); chorusGain.connect(wetSum);
+    // reverb
+    sat.connect(reverb); reverb.connect(reverbGain); reverbGain.connect(wetSum);
+    // delay
+    sat.connect(delay); delayGain.connect(wetSum);
 
     wetSum.connect(pan);
     pan.connect(gain);
     gain.connect(this.masterGain);
 
-    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry });
+    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry, chorusGain, sat });
     return { low, mid, high };
+  }
+
+  makeSatCurve(amount: number): Float32Array<ArrayBuffer> {
+    const n = 2048;
+    const curve = new Float32Array(n) as Float32Array<ArrayBuffer>;
+    const k = amount * 50;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / n - 1;
+      curve[i] = k === 0 ? x : ((1 + k) * x) / (1 + k * Math.abs(x));
+    }
+    return curve;
   }
 
   makeImpulse(duration: number, decay: number): AudioBuffer {
@@ -167,6 +198,8 @@ export class AudioEngine {
     if (n.delayGain) n.delayGain.gain.setTargetAtTime(t.delay, this.ctx.currentTime, 0.01);
     if (n.delay) n.delay.delayTime.setTargetAtTime(t.delayTime, this.ctx.currentTime, 0.01);
     if (n.delayFb) n.delayFb.gain.setTargetAtTime(t.delayFeedback, this.ctx.currentTime, 0.01);
+    if (n.chorusGain) n.chorusGain.gain.setTargetAtTime(t.chorus, this.ctx.currentTime, 0.01);
+    if (n.sat) n.sat.curve = this.makeSatCurve(t.saturation);
   }
 
   removeTrack(id: string) {

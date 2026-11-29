@@ -82,6 +82,26 @@ export async function renderMix(
     const c = offline.createDynamicsCompressor();
     c.threshold.value = -12; c.ratio.value = 2; c.attack.value = 0.01; c.release.value = 0.15;
 
+    // saturation
+    const sat = offline.createWaveShaper();
+    const amt = t.saturation * 50;
+    const curve = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      const x = (i * 2) / 2048 - 1;
+      curve[i] = amt === 0 ? x : ((1 + amt) * x) / (1 + amt * Math.abs(x));
+    }
+    sat.curve = curve;
+    sat.oversample = "2x";
+
+    // chorus
+    const chorusDelay = offline.createDelay(0.05);
+    chorusDelay.delayTime.value = 0.015;
+    // LFO via periodic? Use constant for offline (no osc automation easily). Keep static delay.
+    const chorusGain = offline.createGain();
+    chorusGain.gain.value = t.chorus;
+    const chorusDry = offline.createGain();
+    chorusDry.gain.value = 1;
+
     // reverb convolver
     const revBuf = offline.createBuffer(2, Math.floor(offline.sampleRate * 2), offline.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -108,9 +128,13 @@ export async function renderMix(
     const wetSum = offline.createGain();
 
     l.connect(m); m.connect(h); h.connect(c);
-    c.connect(dry); dry.connect(wetSum);
-    c.connect(reverb); reverb.connect(reverbGain); reverbGain.connect(wetSum);
-    c.connect(delay); delayGain.connect(wetSum);
+    c.connect(sat);
+    sat.connect(dry); dry.connect(wetSum);
+    // chorus
+    sat.connect(chorusDry); chorusDry.connect(wetSum);
+    sat.connect(chorusDelay); chorusDelay.connect(chorusGain); chorusGain.connect(wetSum);
+    sat.connect(reverb); reverb.connect(reverbGain); reverbGain.connect(wetSum);
+    sat.connect(delay); delayGain.connect(wetSum);
     wetSum.connect(pan); pan.connect(g); g.connect(inputGain);
     src.connect(l);
     src.start(0);

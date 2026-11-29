@@ -23,6 +23,9 @@ export function Mixer({
           <Knob label="Delay" value={t.delay} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { delay: v })} />
           <Knob label="Dly Time" value={t.delayTime} min={0.05} max={0.6} step={0.01} onChange={(v) => onUpdate(t.id, { delayTime: v })} />
           <Knob label="Dly Fb" value={t.delayFeedback} min={0} max={0.8} step={0.01} onChange={(v) => onUpdate(t.id, { delayFeedback: v })} />
+          <Knob label="Chorus" value={t.chorus} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { chorus: v })} />
+          <Knob label="Chorus Rate" value={t.chorusRate} min={0.1} max={5} step={0.1} onChange={(v) => onUpdate(t.id, { chorusRate: v })} />
+          <Knob label="Saturation" value={t.saturation} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { saturation: v })} />
           <div className="mt-2">
             <div className="text-xs text-[#8a90a2]">Gain</div>
             <input

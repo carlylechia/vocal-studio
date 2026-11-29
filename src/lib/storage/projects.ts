@@ -1,19 +1,45 @@
 "use client";
+import { Track, MasterSettings } from "@/lib/audio/engine";
+import { audioBufferToWav } from "@/lib/audio/mixdown";
 
-export type ProjectMeta = {
+export type ProjectTrack = {
+  id: string;
+  name: string;
+  kind: Track["kind"];
+  color: string;
+  gain: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+  eqLow: number;
+  eqMid: number;
+  eqHigh: number;
+  reverb: number;
+  delay: number;
+  delayTime: number;
+  delayFeedback: number;
+  chorus: number;
+  chorusRate: number;
+  chorusDepth: number;
+  saturation: number;
+  buffer: Blob | null;
+};
+
+export type Project = {
   id: string;
   name: string;
   createdAt: number;
   updatedAt: number;
-  trackCount: number;
+  master: MasterSettings;
+  tracks: ProjectTrack[];
 };
 
-const DB_NAME = "vocal-studio";
+const DB_NAME = "teChia-studio";
 const STORE = "projects";
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) {
@@ -25,17 +51,17 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveProjectBlob(id: string, blob: Blob, meta: ProjectMeta) {
+export async function saveProject(project: Project) {
   const db = await openDB();
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put({ id, blob, meta });
+    tx.objectStore(STORE).put(project);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
 }
 
-export async function loadProjectBlob(id: string): Promise<{ blob: Blob; meta: ProjectMeta } | null> {
+export async function loadProject(id: string): Promise<Project | null> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readonly");
@@ -45,12 +71,80 @@ export async function loadProjectBlob(id: string): Promise<{ blob: Blob; meta: P
   });
 }
 
-export async function listProjects(): Promise<ProjectMeta[]> {
+export async function listProjects(): Promise<Project[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readonly");
     const req = tx.objectStore(STORE).getAll();
-    req.onsuccess = () => resolve((req.result || []).map((r: any) => r.meta));
+    req.onsuccess = () => resolve(req.result || []);
     req.onerror = () => reject(req.error);
   });
+}
+
+export async function deleteProject(id: string) {
+  const db = await openDB();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export function trackToProjectTrack(t: Track): ProjectTrack {
+  return {
+    id: t.id,
+    name: t.name,
+    kind: t.kind,
+    color: t.color,
+    gain: t.gain,
+    pan: t.pan,
+    mute: t.mute,
+    solo: t.solo,
+    eqLow: t.eqLow,
+    eqMid: t.eqMid,
+    eqHigh: t.eqHigh,
+    reverb: t.reverb,
+    delay: t.delay,
+    delayTime: t.delayTime,
+    delayFeedback: t.delayFeedback,
+    chorus: t.chorus,
+    chorusRate: t.chorusRate,
+    chorusDepth: t.chorusDepth,
+    saturation: t.saturation,
+    buffer: t.buffer ? audioBufferToWav(t.buffer) : null,
+  };
+}
+
+export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, engine: any): Promise<Track> {
+  let buffer: AudioBuffer | null = null;
+  if (pt.buffer) {
+    const arr = await pt.buffer.arrayBuffer();
+    buffer = await ctx.decodeAudioData(arr);
+  }
+  const t: Track = {
+    id: pt.id,
+    name: pt.name,
+    kind: pt.kind,
+    buffer,
+    gain: pt.gain,
+    pan: pt.pan,
+    mute: pt.mute,
+    solo: pt.solo,
+    eqLow: pt.eqLow,
+    eqMid: pt.eqMid,
+    eqHigh: pt.eqHigh,
+    reverb: pt.reverb,
+    delay: pt.delay,
+    delayTime: pt.delayTime,
+    delayFeedback: pt.delayFeedback,
+    chorus: pt.chorus,
+    chorusRate: pt.chorusRate,
+    chorusDepth: pt.chorusDepth,
+    saturation: pt.saturation,
+    recordedAt: Date.now(),
+    color: pt.color,
+  };
+  if (buffer) engine.createTrackGraph(t);
+  return t;
 }

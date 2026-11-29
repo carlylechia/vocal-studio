@@ -11,6 +11,7 @@ export function TrackList({
   onRename,
   onUpdate,
   onReorder,
+  onRecordInto,
 }: {
   tracks: Track[];
   selectedId: string | null;
@@ -19,6 +20,7 @@ export function TrackList({
   onRename: (id: string, name: string) => void;
   onUpdate: (id: string, patch: Partial<Track>) => void;
   onReorder: (from: number, to: number) => void;
+  onRecordInto: (id: string) => void;
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
@@ -60,6 +62,16 @@ export function TrackList({
             />
             {t.buffer && <span className="text-xs text-[#8a90a2]">{t.buffer.duration.toFixed(2)}s</span>}
             {!t.buffer && <span className="text-xs text-[#f59e0b]">empty</span>}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onRecordInto(t.id);
+              }}
+              className="text-xs px-2 py-0.5 rounded bg-red-600/20 text-red-300 hover:bg-red-600/40"
+              title="Record into this track"
+            >
+              ● rec
+            </button>
             <button
               onClick={(e) => {
                 e.stopPropagation();
