@@ -1,0 +1,140 @@
+"use client";
+import type { Track, MasterSettings } from "./engine";
+import { DEFAULT_MASTER } from "./engine";
+
+export type MixTrack = Track & { buffer: AudioBuffer };
+
+// Render a mix to an AudioBuffer using OfflineAudioContext.
+export async function renderMix(
+  tracks: MixTrack[],
+  master: MasterSettings = DEFAULT_MASTER,
+  sampleRate = 48000
+): Promise<AudioBuffer> {
+  const duration = Math.max(...tracks.map((t) => t.buffer.duration), 0.1);
+  const offline = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
+
+  // master chain
+  const inputGain = offline.createGain();
+  inputGain.gain.value = master.inputGain;
+
+  const lowCut = offline.createBiquadFilter();
+  lowCut.type = "highpass";
+  lowCut.frequency.value = master.lowCut;
+
+  const eqL = offline.createBiquadFilter();
+  eqL.type = "lowshelf";
+  eqL.frequency.value = 200;
+  eqL.gain.value = master.eqLow;
+  const eqM = offline.createBiquadFilter();
+  eqM.type = "peaking";
+  eqM.frequency.value = 1000;
+  eqM.Q.value = 1;
+  eqM.gain.value = master.eqMid;
+  const eqH = offline.createBiquadFilter();
+  eqH.type = "highshelf";
+  eqH.frequency.value = 6000;
+  eqH.gain.value = master.eqHigh;
+
+  const comp = offline.createDynamicsCompressor();
+  comp.threshold.value = master.compThreshold;
+  comp.ratio.value = master.compRatio;
+  comp.attack.value = master.compAttack;
+  comp.release.value = master.compRelease;
+  comp.knee.value = 6;
+
+  const limiter = offline.createDynamicsCompressor();
+  limiter.threshold.value = master.limiterThreshold;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.05;
+
+  const outGain = offline.createGain();
+  outGain.gain.value = Math.pow(10, master.outputGain / 20);
+
+  // chain
+  inputGain.connect(lowCut);
+  lowCut.connect(eqL);
+  eqL.connect(eqM);
+  eqM.connect(eqH);
+  eqH.connect(comp);
+  comp.connect(limiter);
+  limiter.connect(outGain);
+  outGain.connect(offline.destination);
+
+  // solo logic
+  const anySolo = tracks.some((t) => t.solo);
+
+  for (const t of tracks) {
+    if (t.mute) continue;
+    if (anySolo && !t.solo) continue;
+    const src = offline.createBufferSource();
+    src.buffer = t.buffer;
+    const g = offline.createGain();
+    g.gain.value = t.gain;
+    const pan = offline.createStereoPanner();
+    pan.pan.value = t.pan;
+    const l = offline.createBiquadFilter();
+    l.type = "lowshelf"; l.frequency.value = 200; l.gain.value = t.eqLow;
+    const m = offline.createBiquadFilter();
+    m.type = "peaking"; m.frequency.value = 1000; m.Q.value = 1; m.gain.value = t.eqMid;
+    const h = offline.createBiquadFilter();
+    h.type = "highshelf"; h.frequency.value = 6000; h.gain.value = t.eqHigh;
+    const c = offline.createDynamicsCompressor();
+    c.threshold.value = -12; c.ratio.value = 2; c.attack.value = 0.01; c.release.value = 0.15;
+    l.connect(m); m.connect(h); h.connect(c); c.connect(pan); pan.connect(g); g.connect(inputGain);
+    src.connect(l);
+    src.start(0);
+  }
+
+  return offline.startRendering();
+}
+
+export function audioBufferToWav(buffer: AudioBuffer): Blob {
+  const numCh = buffer.numberOfChannels;
+  const sr = buffer.sampleRate;
+  const length = buffer.length;
+  const bytesPerSample = 2;
+  const blockAlign = numCh * bytesPerSample;
+  const dataSize = length * blockAlign;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numCh, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+  // interleave
+  const channels = Array.from({ length: numCh }, (_, c) => buffer.getChannelData(c));
+  let off = 44;
+  for (let i = 0; i < length; i++) {
+    for (let c = 0; c < numCh; c++) {
+      let v = channels[c][i];
+      v = Math.max(-1, Math.min(1, v));
+      view.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      off += 2;
+    }
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+export function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

@@ -1,0 +1,25 @@
+:root {
+  --bg: #0b0d12;
+  --panel: #141821;
+  --panel-2: #1b2030;
+  --accent: #7c5cff;
+  --accent-2: #2dd4bf;
+  --text: #e6e8ef;
+  --muted: #8a90a2;
+  --danger: #ff5c7a;
+  --ok: #3ddc97;
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+.scrollbar::-webkit-scrollbar { width: 8px; height: 8px; }
+.scrollbar::-webkit-scrollbar-thumb { background: #2a3044; border-radius: 4px; }
+.scrollbar::-webkit-scrollbar-track { background: transparent; }
+
+.knob { user-select: none; }
