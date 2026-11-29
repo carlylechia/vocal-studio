@@ -22,6 +22,9 @@ export type Track = {
   chorusRate: number;
   chorusDepth: number;
   saturation: number;
+  limiterThreshold: number;
+  sidechain: boolean;
+  sidechainAmount: number;
   // recording metadata
   recordedAt: number;
   color: string;
@@ -61,7 +64,7 @@ export class AudioEngine {
   ctx: AudioContext;
   masterGain: GainNode;
   masterAnalyser: AnalyserNode;
-  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode }>();
+  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode; limiter?: DynamicsCompressorNode; sidechainGain?: GainNode }>();
 
   constructor() {
     this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)({
@@ -154,11 +157,23 @@ export class AudioEngine {
     // delay
     sat.connect(delay); delayGain.connect(wetSum);
 
-    wetSum.connect(pan);
+    // per-track limiter
+    const limiter = this.ctx.createDynamicsCompressor();
+    limiter.threshold.value = t.limiterThreshold;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.05;
+    // sidechain gain (ducking)
+    const sidechainGain = this.ctx.createGain();
+    sidechainGain.gain.value = 1;
+
+    wetSum.connect(limiter);
+    limiter.connect(sidechainGain);
+    sidechainGain.connect(pan);
     pan.connect(gain);
     gain.connect(this.masterGain);
 
-    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry, chorusGain, sat });
+    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry, chorusGain, sat, limiter, sidechainGain });
     return { low, mid, high };
   }
 
@@ -200,6 +215,7 @@ export class AudioEngine {
     if (n.delayFb) n.delayFb.gain.setTargetAtTime(t.delayFeedback, this.ctx.currentTime, 0.01);
     if (n.chorusGain) n.chorusGain.gain.setTargetAtTime(t.chorus, this.ctx.currentTime, 0.01);
     if (n.sat) n.sat.curve = this.makeSatCurve(t.saturation);
+    if (n.limiter) n.limiter.threshold.value = t.limiterThreshold;
   }
 
   removeTrack(id: string) {

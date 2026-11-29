@@ -26,6 +26,14 @@ export function Mixer({
           <Knob label="Chorus" value={t.chorus} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { chorus: v })} />
           <Knob label="Chorus Rate" value={t.chorusRate} min={0.1} max={5} step={0.1} onChange={(v) => onUpdate(t.id, { chorusRate: v })} />
           <Knob label="Saturation" value={t.saturation} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { saturation: v })} />
+          <Knob label="Limiter" value={t.limiterThreshold} min={-24} max={0} step={0.5} onChange={(v) => onUpdate(t.id, { limiterThreshold: v })} />
+          <label className="flex items-center gap-2 text-xs text-[#8a90a2] mt-1">
+            <input type="checkbox" checked={t.sidechain} onChange={(e) => onUpdate(t.id, { sidechain: e.target.checked })} />
+            Sidechain
+          </label>
+          {t.sidechain && (
+            <Knob label="SC Amt" value={t.sidechainAmount} min={0} max={1} step={0.01} onChange={(v) => onUpdate(t.id, { sidechainAmount: v })} />
+          )}
           <div className="mt-2">
             <div className="text-xs text-[#8a90a2]">Gain</div>
             <input

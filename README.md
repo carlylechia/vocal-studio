@@ -52,3 +52,17 @@ Tauri builds a static export of the Next.js app (`TAURI=1`), so MP3 encoding sti
 
 ## Comping lanes
 In Acapella tab, each take is a lane with zoomable waveform, per-take offset/level, and a comp region (start/end) so you can include only the best section of each take before blending.
+
+## Cloud sync (optional)
+Uses Supabase. Create a table:
+
+```sql
+create table projects (
+  id text primary key,
+  name text,
+  data jsonb,
+  updated_at timestamptz
+);
+```
+
+Add your Supabase URL + anon key in Settings. Push/Pull projects from the Projects modal. Local-first: if not configured, everything stays in IndexedDB.

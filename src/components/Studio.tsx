@@ -14,9 +14,11 @@ import { ExportPanel } from "./ExportPanel";
 import { AcapellaPanel } from "./AcapellaPanel";
 import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
+import { PianoRoll } from "./PianoRoll";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
+import { cloudPush, cloudPull, isCloudConfigured, exportProjectJSON } from "@/lib/storage/cloud";
 import { SettingsModal } from "./SettingsModal";
 
 const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6", "#a78bfa"];
@@ -58,7 +60,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -119,6 +121,9 @@ export default function Studio() {
           chorusRate: 0.8,
           chorusDepth: 0.003,
           saturation: 0,
+        limiterThreshold: -1,
+        sidechain: false,
+        sidechainAmount: 0.8,
           recordedAt: Date.now(),
           color: COLORS[tracks.length % COLORS.length],
         };
@@ -185,6 +190,23 @@ export default function Studio() {
       const now = ctx.currentTime;
       const elapsed = now - playStartRef.current;
       setPlayhead(Math.max(0, elapsed));
+      // sidechain ducking
+      const eng = engineRef.current;
+      if (eng) {
+        const data = new Uint8Array(eng.masterAnalyser.frequencyBinCount);
+        eng.masterAnalyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) { const v = (data[i]-128)/128; sum += v*v; }
+        const level = Math.sqrt(sum/data.length);
+        tracks.forEach((t) => {
+          if (!t.sidechain) return;
+          const node = eng.trackNodes.get(t.id);
+          if (node?.sidechainGain) {
+            const duck = 1 - t.sidechainAmount * Math.min(1, level * 3);
+            node.sidechainGain.gain.setTargetAtTime(Math.max(0.1, duck), now, 0.02);
+          }
+        });
+      }
       const maxDur = Math.max(...tracks.map((t) => t.buffer?.duration ?? 0), 0);
       if (elapsed < maxDur) {
         rafRef.current = requestAnimationFrame(tick);
@@ -242,6 +264,9 @@ export default function Studio() {
       chorusRate: 0.8,
       chorusDepth: 0.003,
       saturation: 0,
+      limiterThreshold: -1,
+      sidechain: false,
+      sidechainAmount: 0.8,
       recordedAt: Date.now(),
       color: COLORS[tracks.length % COLORS.length],
     };
@@ -284,6 +309,9 @@ export default function Studio() {
         chorusRate: 0.8,
         chorusDepth: 0.003,
         saturation: 0,
+        limiterThreshold: -1,
+        sidechain: false,
+        sidechainAmount: 0.8,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -564,6 +592,7 @@ export default function Studio() {
               ["acapella", "Acapella"],
               ["midi", "Vocal→MIDI"],
               ["drums", "Beatbox→Drums"],
+              ["piano", "Piano Roll"],
               ["ai", "AI Assist"],
             ] as const
           ).map(([k, label]) => (
@@ -603,6 +632,7 @@ export default function Studio() {
           {tab === "acapella" && <AcapellaPanel tracks={tracks} engine={engineRef.current!} />}
           {tab === "midi" && <VocalToMidi tracks={tracks} />}
           {tab === "drums" && <BeatboxToDrums tracks={tracks} />}
+          {tab === "piano" && <PianoRoll />}
           {tab === "ai" && <AIPanel tracks={tracks} />}
         </main>
       </div>
@@ -614,9 +644,46 @@ export default function Studio() {
               <h2 className="text-lg font-semibold">Projects</h2>
               <button onClick={() => setProjectsOpen(false)} className="text-[#8a90a2] hover:text-white">✕</button>
             </div>
-            <div className="flex gap-2 mb-4">
+            <div className="flex gap-2 mb-4 flex-wrap">
               <button onClick={newProject} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10">New</button>
               <button onClick={saveCurrentProject} className="px-3 py-1.5 text-sm rounded-md bg-[#7c5cff]">Save current</button>
+              <button onClick={async () => {
+                if (!isCloudConfigured()) { setImportStatus("Cloud not configured."); return; }
+                try {
+                  const id = projectId || Math.random().toString(36).slice(2,10);
+                  const now = Date.now();
+                  const existing = projects.find((p) => p.id === id);
+                  const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
+                  await cloudPush(proj);
+                  setImportStatus("Pushed to cloud.");
+                } catch (e:any) { setImportStatus("Cloud push failed: " + (e?.message ?? e)); }
+              }} className="px-3 py-1.5 text-sm rounded-md bg-[#2dd4bf] text-black">Push to cloud</button>
+              <button onClick={async () => {
+                if (!isCloudConfigured()) { setImportStatus("Cloud not configured."); return; }
+                try {
+                  const remote = await cloudPull();
+                  // load first remote project
+                  if (remote.length > 0) {
+                    const proj = remote[0];
+                    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+                    const ctx = engineRef.current!.ctx;
+                    const newTracks = [];
+                    for (const pt of proj.tracks) newTracks.push(await projectTrackToTrack(pt, ctx, engineRef.current));
+                    setTracks(newTracks);
+                    setMaster(proj.master);
+                    setProjectName(proj.name);
+                    setProjectId(proj.id);
+                    setProjectsOpen(false);
+                    setImportStatus("Pulled from cloud.");
+                  }
+                } catch (e:any) { setImportStatus("Cloud pull failed: " + (e?.message ?? e)); }
+              }} className="px-3 py-1.5 text-sm rounded-md bg-white/5">Pull from cloud</button>
+              <button onClick={() => {
+                const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+                const blob = exportProjectJSON(proj);
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a"); a.href = url; a.download = projectName + ".json"; a.click(); a.remove();
+              }} className="px-3 py-1.5 text-sm rounded-md bg-white/5">Export JSON</button>
             </div>
             <div className="max-h-64 overflow-y-auto scrollbar space-y-2">
               {projects.length === 0 && <div className="text-[#8a90a2] text-sm">No saved projects.</div>}

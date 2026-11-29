@@ -22,6 +22,9 @@ export type ProjectTrack = {
   chorusRate: number;
   chorusDepth: number;
   saturation: number;
+  limiterThreshold: number;
+  sidechain: boolean;
+  sidechainAmount: number;
   buffer: Blob | null;
 };
 
@@ -112,6 +115,9 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     chorusRate: t.chorusRate,
     chorusDepth: t.chorusDepth,
     saturation: t.saturation,
+    limiterThreshold: t.limiterThreshold,
+    sidechain: t.sidechain,
+    sidechainAmount: t.sidechainAmount,
     buffer: t.buffer ? audioBufferToWav(t.buffer) : null,
   };
 }
@@ -142,6 +148,9 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     chorusRate: pt.chorusRate,
     chorusDepth: pt.chorusDepth,
     saturation: pt.saturation,
+    limiterThreshold: pt.limiterThreshold,
+    sidechain: pt.sidechain,
+    sidechainAmount: pt.sidechainAmount,
     recordedAt: Date.now(),
     color: pt.color,
   };
