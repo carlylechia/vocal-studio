@@ -5,6 +5,7 @@ export type Track = {
   id: string;
   name: string;
   kind: TrackKind;
+  playing: boolean;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1

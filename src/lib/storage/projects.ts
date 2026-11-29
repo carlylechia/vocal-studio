@@ -6,6 +6,7 @@ export type ProjectTrack = {
   id: string;
   name: string;
   kind: Track["kind"];
+  playing: boolean;
   color: string;
   gain: number;
   pan: number;
@@ -100,6 +101,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     id: t.id,
     name: t.name,
     kind: t.kind,
+    playing: t.playing,
     color: t.color,
     gain: t.gain,
     pan: t.pan,
@@ -134,6 +136,7 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     id: pt.id,
     name: pt.name,
     kind: pt.kind,
+    playing: pt.playing,
     buffer,
     gain: pt.gain,
     pan: pt.pan,

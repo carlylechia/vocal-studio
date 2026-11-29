@@ -12,6 +12,8 @@ export function TrackList({
   onUpdate,
   onReorder,
   onRecordInto,
+  onUploadInto,
+  onOpenDetail,
 }: {
   tracks: Track[];
   selectedId: string | null;
@@ -21,6 +23,8 @@ export function TrackList({
   onUpdate: (id: string, patch: Partial<Track>) => void;
   onReorder: (from: number, to: number) => void;
   onRecordInto: (id: string) => void;
+  onUploadInto: (id: string) => void;
+  onOpenDetail: (id: string) => void;
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
@@ -47,6 +51,7 @@ export function TrackList({
           }}
           onDragEnd={() => setDragIdx(null)}
           onClick={() => onSelect(t.id)}
+          onDoubleClick={() => onOpenDetail(t.id)}
           className={`p-3 rounded-lg border cursor-move ${
             selectedId === t.id ? "border-[#7c5cff]/60 bg-[#7c5cff]/5" : "border-white/5 bg-[#141821]"
           } ${dragIdx === idx ? "opacity-50" : ""}`}
@@ -85,8 +90,9 @@ export function TrackList({
           {t.buffer ? (
             <Waveform buffer={t.buffer} color={t.color} />
           ) : (
-            <div className="h-12 rounded bg-black/30 flex items-center justify-center text-xs text-[#8a90a2]">
-              Empty track — record, import, or drag a file here
+            <div className="h-12 rounded bg-black/30 flex items-center justify-center gap-2 text-xs">
+              <button onClick={(e) => { e.stopPropagation(); onRecordInto(t.id); }} className="px-2 py-1 rounded bg-red-600/20 text-red-300 hover:bg-red-600/40">● Record</button>
+              <button onClick={(e) => { e.stopPropagation(); onUploadInto(t.id); }} className="px-2 py-1 rounded bg-white/5 hover:bg-white/10">⬆ Upload</button>
             </div>
           )}
           {t.buffer && (
@@ -134,6 +140,10 @@ export function TrackList({
               >
                 S
               </button>
+              <label className="flex items-center gap-1 text-xs" onClick={(e)=>e.stopPropagation()}>
+                <input type="checkbox" checked={t.playing !== false} onChange={(e) => onUpdate(t.id, { playing: e.target.checked })} />
+                Play
+              </label>
             </div>
           )}
         </div>

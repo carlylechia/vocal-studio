@@ -7,6 +7,7 @@ import { renderMix, audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
 import { loadKeys, chatComplete, hasKey } from "@/lib/ai/keys";
 import { encodeMp3 } from "@/lib/export/mp3";
 import { TrackList } from "./TrackList";
+import { TrackDetail } from "./TrackDetail";
 import { Transport } from "./Transport";
 import { Mixer } from "./Mixer";
 import { MasterPanel } from "./MasterPanel";
@@ -70,6 +71,10 @@ export default function Studio() {
   const [level, setLevel] = useState(0);
   const [importStatus, setImportStatus] = useState("");
   const [importBusy, setImportBusy] = useState(false);
+  const [pendingUploadTrackId, setPendingUploadTrackId] = useState<string | null>(null);
+  const [recordWithBacking, setRecordWithBacking] = useState(true);
+  const backingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const [detailTrackId, setDetailTrackId] = useState<string | null>(null);
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -109,6 +114,7 @@ export default function Studio() {
           id: newId(),
           name: `Take ${tracks.length + 1}`,
           kind: "vocal",
+          playing: true,
           buffer: buf,
           gain: 1,
           pan: 0,
@@ -150,8 +156,28 @@ export default function Studio() {
   }, [isRecording]);
 
   useEffect(() => {
-    listProjects().then(setProjects).catch(() => {});
+    listProjects().then(async (ps) => {
+      setProjects(ps);
+      const last = typeof window !== "undefined" ? localStorage.getItem("vocal-studio:lastProject") : null;
+      if (last && ps.some((p) => p.id === last)) {
+        await loadProjectById(last);
+      }
+    }).catch(() => {});
   }, []);
+
+  const playBacking = useCallback((excludeId?: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    backingSourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
+    backingSourcesRef.current = [];
+    const ctx = eng.ctx;
+    const start = ctx.currentTime + 0.05;
+    tracks.forEach((t) => {
+      if (!t.buffer || t.id === excludeId || t.mute || t.playing === false) return;
+      const src = eng.playBuffer(t.buffer, t, start);
+      backingSourcesRef.current.push(src);
+    });
+  }, [tracks]);
 
   const startRecord = useCallback(async (targetId?: string) => {
     await engineRef.current?.resume();
@@ -160,7 +186,10 @@ export default function Studio() {
     setIsRecording(true);
     setIsPaused(false);
     await recorderRef.current?.start();
-  }, []);
+    if (targetId && recordWithBacking) {
+      playBacking(targetId);
+    }
+  }, [recordWithBacking, playBacking]);
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
@@ -173,6 +202,8 @@ export default function Studio() {
   }, []);
 
   const stopRecord = useCallback(() => {
+    backingSourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
+    backingSourcesRef.current = [];
     recorderRef.current?.stop();
   }, []);
 
@@ -182,7 +213,7 @@ export default function Studio() {
     sourcesRef.current = [];
     const ctx = engineRef.current!.ctx;
     const anySolo = tracks.some((t) => t.solo);
-    const playable = tracks.filter((t) => t.buffer && !t.mute && !(anySolo && !t.solo));
+    const playable = tracks.filter((t) => t.buffer && t.playing !== false && !t.mute && !(anySolo && !t.solo));
     const start = ctx.currentTime + 0.05;
     playStartRef.current = start;
     for (const t of playable) {
@@ -258,6 +289,7 @@ export default function Studio() {
       id: newId(),
       name: `Track ${tracks.length + 1}`,
       kind: kind,
+      playing: true,
       buffer: null,
       gain: 1,
       pan: 0,
@@ -294,6 +326,29 @@ export default function Studio() {
     });
   }, []);
 
+  const importIntoTrack = useCallback(async (trackId: string, file: File) => {
+    setImportBusy(true);
+    setImportStatus("Importing " + file.name + "…");
+    try {
+      await engineRef.current?.resume();
+      const buf = await fileToAudioBuffer(file, engineRef.current!.ctx);
+      setTracks((prev) =>
+        prev.map((t) => {
+          if (t.id !== trackId) return t;
+          const next = { ...t, buffer: buf, kind: "instrumental" as const, name: t.name === "Empty track" ? file.name.replace(/\.[^.]+$/, "") : t.name };
+          if (!t.buffer) engineRef.current?.createTrackGraph(next);
+          engineRef.current?.updateTrack(next);
+          return next;
+        })
+      );
+      setImportStatus("Imported " + file.name);
+    } catch (e: any) {
+      setImportStatus("Import failed: " + (e?.message ?? e));
+    } finally {
+      setImportBusy(false);
+    }
+  }, []);
+
   const importFile = useCallback(async (file: File) => {
     setImportBusy(true);
     setImportStatus("Importing " + file.name + "…");
@@ -304,6 +359,7 @@ export default function Studio() {
         id: newId(),
         name: file.name.replace(/\.[^.]+$/, ""),
         kind: "instrumental",
+        playing: true,
         buffer: buf,
         gain: 1,
         pan: 0,
@@ -436,6 +492,7 @@ export default function Studio() {
     };
     await saveProject(proj);
     setProjectId(id);
+    if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
     await refreshProjects();
     setImportStatus("Project saved.");
   }, [projectId, projectName, master, tracks, projects, refreshProjects]);
@@ -507,6 +564,21 @@ export default function Studio() {
     const t = setTimeout(() => pushHistory(), 600);
     return () => clearTimeout(t);
   }, [tracks, master, projectName, pushHistory]);
+
+  useEffect(() => {
+    if (isRestoringRef.current) return;
+    if (tracks.length === 0) return;
+    const t = setTimeout(async () => {
+      const id = projectId || Math.random().toString(36).slice(2, 10);
+      if (!projectId) setProjectId(id);
+      const existing = projects.find((p) => p.id === id);
+      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+      await saveProject(proj);
+      if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
+      await refreshProjects();
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [tracks, master, projectName, projectId, projects, refreshProjects]);
 
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];
@@ -601,7 +673,12 @@ export default function Studio() {
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files || []);
-            files.forEach((f) => importFile(f));
+            if (pendingUploadTrackId) {
+              files.forEach((f) => importIntoTrack(pendingUploadTrackId, f));
+              setPendingUploadTrackId(null);
+            } else {
+              files.forEach((f) => importFile(f));
+            }
             e.target.value = "";
           }}
         />
@@ -626,6 +703,10 @@ export default function Studio() {
           onChange={(e) => setProjectName(e.target.value)}
           className="bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-xs w-40"
         />
+        <label className="flex items-center gap-1 text-xs text-[#8a90a2]">
+          <input type="checkbox" checked={recordWithBacking} onChange={(e) => setRecordWithBacking(e.target.checked)} />
+          Backing while recording
+        </label>
         <div className="flex-1 text-xs text-[#8a90a2]">
           {isRecording ? (isPaused ? "Paused" : "Recording…") : importStatus || `Playhead: ${playhead.toFixed(2)}s · ${tracks.length} track(s)`}
         </div>
@@ -679,6 +760,8 @@ export default function Studio() {
               onUpdate={updateTrack}
               onReorder={reorderTracks}
               onRecordInto={(id) => startRecord(id)}
+              onUploadInto={(id) => { setPendingUploadTrackId(id); fileInputRef.current?.click(); }}
+              onOpenDetail={(id) => setDetailTrackId(id)}
             />
           )}
           {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
@@ -759,6 +842,21 @@ export default function Studio() {
           </div>
         </div>
       )}
+      {detailTrackId && (
+        <TrackDetail
+          track={tracks.find((t) => t.id === detailTrackId)!}
+          onUpdate={updateTrack}
+          onClose={() => setDetailTrackId(null)}
+        />
+      )}
+      <button
+        onClick={aiSoundEngineer}
+        disabled={aiEngineerBusy || tracks.length === 0}
+        className="fixed bottom-6 right-6 z-40 px-4 py-3 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-bold shadow-lg disabled:opacity-50"
+        title="AI Sound Engineer"
+      >
+        {aiEngineerBusy ? "…" : "🎛 AI Engineer"}
+      </button>
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
