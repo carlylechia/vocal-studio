@@ -81,7 +81,37 @@ export async function renderMix(
     h.type = "highshelf"; h.frequency.value = 6000; h.gain.value = t.eqHigh;
     const c = offline.createDynamicsCompressor();
     c.threshold.value = -12; c.ratio.value = 2; c.attack.value = 0.01; c.release.value = 0.15;
-    l.connect(m); m.connect(h); h.connect(c); c.connect(pan); pan.connect(g); g.connect(inputGain);
+
+    // reverb convolver
+    const revBuf = offline.createBuffer(2, Math.floor(offline.sampleRate * 2), offline.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = revBuf.getChannelData(ch);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 0.5);
+    }
+    const reverb = offline.createConvolver();
+    reverb.buffer = revBuf;
+    const reverbGain = offline.createGain();
+    reverbGain.gain.value = t.reverb;
+    // delay
+    const delay = offline.createDelay(1.0);
+    delay.delayTime.value = t.delayTime;
+    const delayFb = offline.createGain();
+    delayFb.gain.value = t.delayFeedback;
+    const delayGain = offline.createGain();
+    delayGain.gain.value = t.delay;
+    delay.connect(delayFb);
+    delayFb.connect(delay);
+    delay.connect(delayGain);
+
+    const dry = offline.createGain();
+    dry.gain.value = 1;
+    const wetSum = offline.createGain();
+
+    l.connect(m); m.connect(h); h.connect(c);
+    c.connect(dry); dry.connect(wetSum);
+    c.connect(reverb); reverb.connect(reverbGain); reverbGain.connect(wetSum);
+    c.connect(delay); delayGain.connect(wetSum);
+    wetSum.connect(pan); pan.connect(g); g.connect(inputGain);
     src.connect(l);
     src.start(0);
   }

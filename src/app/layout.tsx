@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Vocal Studio — Mouth to Master",
+  title: "teChia Studio (tS) — Mouth to Master",
   description:
-    "Record, mix, master and export premium tracks from your normal microphone. AI-assisted. Free core.",
+    "teChia Studio: record, mix, master and export production-grade tracks from your microphone. AI sound engineer. Free core.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

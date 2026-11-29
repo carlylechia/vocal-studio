@@ -53,6 +53,22 @@ export class MicRecorder {
     this.mediaRecorder?.stop();
   }
 
+  pause() {
+    if (this.mediaRecorder && this.mediaRecorder.state === "recording") {
+      this.mediaRecorder.pause();
+    }
+  }
+
+  resumeRec() {
+    if (this.mediaRecorder && this.mediaRecorder.state === "paused") {
+      this.mediaRecorder.resume();
+    }
+  }
+
+  get state(): "idle" | "recording" | "paused" {
+    return (this.mediaRecorder?.state as any) || "idle";
+  }
+
   getLevel(): number {
     const data = new Uint8Array(this.analyser.frequencyBinCount);
     this.analyser.getByteTimeDomainData(data);

@@ -12,6 +12,10 @@ export type Track = {
   eqLow: number; // dB
   eqMid: number;
   eqHigh: number;
+  reverb: number;
+  delay: number;
+  delayTime: number;
+  delayFeedback: number;
   // recording metadata
   recordedAt: number;
   color: string;
@@ -51,7 +55,7 @@ export class AudioEngine {
   ctx: AudioContext;
   masterGain: GainNode;
   masterAnalyser: AnalyserNode;
-  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode }>();
+  trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode }>();
 
   constructor() {
     this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)({
@@ -92,15 +96,63 @@ export class AudioEngine {
     comp.ratio.value = 2;
     comp.attack.value = 0.01;
     comp.release.value = 0.15;
-    // chain: eqs -> comp -> pan -> gain -> master
+
+    // reverb (convolver with generated impulse)
+    const reverb = this.ctx.createConvolver();
+    reverb.buffer = this.makeImpulse(2.0, 0.5);
+    const reverbGain = this.ctx.createGain();
+    reverbGain.gain.value = t.reverb;
+    // delay
+    const delay = this.ctx.createDelay(1.0);
+    delay.delayTime.value = t.delayTime;
+    const delayFb = this.ctx.createGain();
+    delayFb.gain.value = t.delayFeedback;
+    const delayGain = this.ctx.createGain();
+    delayGain.gain.value = t.delay;
+    const delayOut = this.ctx.createGain();
+    delay.connect(delayFb);
+    delayFb.connect(delay);
+    delay.connect(delayOut);
+    delayOut.connect(delayGain);
+
+    // dry path
+    const dry = this.ctx.createGain();
+    dry.gain.value = 1;
+    // wet sum
+    const wetSum = this.ctx.createGain();
+
     low.connect(mid);
     mid.connect(high);
     high.connect(comp);
-    comp.connect(pan);
+    comp.connect(dry);
+    dry.connect(wetSum);
+    // reverb path
+    comp.connect(reverb);
+    reverb.connect(reverbGain);
+    reverbGain.connect(wetSum);
+    // delay path
+    comp.connect(delay);
+    delayGain.connect(wetSum);
+
+    wetSum.connect(pan);
     pan.connect(gain);
     gain.connect(this.masterGain);
-    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp });
+
+    this.trackNodes.set(t.id, { gain, pan, eq: [low, mid, high], comp, reverbGain, delayGain, delay, delayFb, dry });
     return { low, mid, high };
+  }
+
+  makeImpulse(duration: number, decay: number): AudioBuffer {
+    const sr = this.ctx.sampleRate;
+    const len = Math.floor(sr * duration);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    for (let c = 0; c < 2; c++) {
+      const data = buf.getChannelData(c);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+      }
+    }
+    return buf;
   }
 
   updateTrack(t: Track) {
@@ -111,6 +163,10 @@ export class AudioEngine {
     n.eq[0].gain.setTargetAtTime(t.eqLow, this.ctx.currentTime, 0.01);
     n.eq[1].gain.setTargetAtTime(t.eqMid, this.ctx.currentTime, 0.01);
     n.eq[2].gain.setTargetAtTime(t.eqHigh, this.ctx.currentTime, 0.01);
+    if (n.reverbGain) n.reverbGain.gain.setTargetAtTime(t.reverb, this.ctx.currentTime, 0.01);
+    if (n.delayGain) n.delayGain.gain.setTargetAtTime(t.delay, this.ctx.currentTime, 0.01);
+    if (n.delay) n.delay.delayTime.setTargetAtTime(t.delayTime, this.ctx.currentTime, 0.01);
+    if (n.delayFb) n.delayFb.gain.setTargetAtTime(t.delayFeedback, this.ctx.currentTime, 0.01);
   }
 
   removeTrack(id: string) {

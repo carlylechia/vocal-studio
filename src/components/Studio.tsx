@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getEngine, type AudioEngine, type Track, type MasterSettings, DEFAULT_MASTER } from "@/lib/audio/engine";
 import { MicRecorder } from "@/lib/audio/recorder";
 import { renderMix, audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
-import { loadKeys } from "@/lib/ai/keys";
+import { loadKeys, chatComplete, hasKey } from "@/lib/ai/keys";
+import { encodeMp3 } from "@/lib/export/mp3";
 import { TrackList } from "./TrackList";
 import { Transport } from "./Transport";
 import { Mixer } from "./Mixer";
@@ -17,24 +18,52 @@ import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { SettingsModal } from "./SettingsModal";
 
-const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6"];
+const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6", "#a78bfa"];
 
 function newId() {
   return Math.random().toString(36).slice(2, 10);
 }
 
+async function fileToAudioBuffer(file: File, ctx: AudioContext): Promise<AudioBuffer> {
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".webm") || file.type.startsWith("video/")) {
+    // use ffmpeg.wasm to extract audio
+    const { loadFfmpeg } = await import("@/lib/export/mp3");
+    // reuse ffmpeg loader by importing module
+    const mod = await import("@/lib/export/mp3");
+    // @ts-ignore
+    const ffmpeg = await mod.loadFfmpeg();
+    // @ts-ignore
+    const { fetchFile } = await import(/* webpackIgnore: true */ "https://esm.sh/@ffmpeg/util@0.12.1");
+    await ffmpeg.writeFile("input", await fetchFile(file));
+    await ffmpeg.exec(["-i", "input", "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "out.wav"]);
+    const data = await ffmpeg.readFile("out.wav");
+    const blob = new Blob([data.buffer], { type: "audio/wav" });
+    const arr = await blob.arrayBuffer();
+    return ctx.decodeAudioData(arr);
+  }
+  const arr = await file.arrayBuffer();
+  return ctx.decodeAudioData(arr);
+}
+
 export default function Studio() {
   const engineRef = useRef<AudioEngine | null>(null);
   const recorderRef = useRef<MicRecorder | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
   const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [level, setLevel] = useState(0);
+  const [importStatus, setImportStatus] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [aiEngineerStatus, setAiEngineerStatus] = useState("");
+  const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const playStartRef = useRef(0);
   const rafRef = useRef<number>(0);
@@ -45,7 +74,7 @@ export default function Studio() {
     engineRef.current = eng;
     recorderRef.current = new MicRecorder(eng.ctx);
     recorderRef.current.onStop = async (blob, dur) => {
-      const buf = await recorderRef.current!.blobToBuffer(blob, engineRef.current!.ctx);
+      const buf = await recorderRef.current!.blobToBuffer(blob, eng.ctx);
       const t: Track = {
         id: newId(),
         name: `Take ${tracks.length + 1}`,
@@ -57,12 +86,17 @@ export default function Studio() {
         eqLow: 0,
         eqMid: 0,
         eqHigh: 0,
+        reverb: 0.15,
+        delay: 0,
+        delayTime: 0.3,
+        delayFeedback: 0.35,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
       setTracks((prev) => [...prev, t]);
-      engineRef.current!.createTrackGraph(t);
+      eng.createTrackGraph(t);
       setIsRecording(false);
+      setIsPaused(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -73,24 +107,30 @@ export default function Studio() {
     return () => clearInterval(iv);
   }, [isRecording]);
 
-  const toggleRecord = useCallback(async () => {
+  const startRecord = useCallback(async () => {
     await engineRef.current?.resume();
-    if (isRecording) {
-      recorderRef.current?.stop();
-    } else {
-      setIsRecording(true);
-      await recorderRef.current?.start();
-    }
-  }, [isRecording]);
+    setIsRecording(true);
+    setIsPaused(false);
+    await recorderRef.current?.start();
+  }, []);
+
+  const pauseRecord = useCallback(() => {
+    recorderRef.current?.pause();
+    setIsPaused(true);
+  }, []);
+
+  const resumeRecord = useCallback(() => {
+    recorderRef.current?.resumeRec();
+    setIsPaused(false);
+  }, []);
+
+  const stopRecord = useCallback(() => {
+    recorderRef.current?.stop();
+  }, []);
 
   const play = useCallback(async () => {
     await engineRef.current?.resume();
-    // stop existing
-    sourcesRef.current.forEach((s) => {
-      try {
-        s.stop();
-      } catch {}
-    });
+    sourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
     sourcesRef.current = [];
     const ctx = engineRef.current!.ctx;
     const anySolo = tracks.some((t) => t.solo);
@@ -107,7 +147,8 @@ export default function Studio() {
       const now = ctx.currentTime;
       const elapsed = now - playStartRef.current;
       setPlayhead(Math.max(0, elapsed));
-      if (elapsed < Math.max(...tracks.map((t) => t.buffer?.duration ?? 0), 0)) {
+      const maxDur = Math.max(...tracks.map((t) => t.buffer?.duration ?? 0), 0);
+      if (elapsed < maxDur) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
         setIsPlaying(false);
@@ -117,11 +158,7 @@ export default function Studio() {
   }, [tracks]);
 
   const stop = useCallback(() => {
-    sourcesRef.current.forEach((s) => {
-      try {
-        s.stop();
-      } catch {}
-    });
+    sourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
     sourcesRef.current = [];
     cancelAnimationFrame(rafRef.current);
     setIsPlaying(false);
@@ -146,7 +183,151 @@ export default function Studio() {
 
   const renameTrack = useCallback((id: string, name: string) => updateTrack(id, { name }), [updateTrack]);
 
-  const selected = tracks.find((t) => t.id === selectedId) ?? null;
+  const addTrack = useCallback(() => {
+    const t: Track = {
+      id: newId(),
+      name: `Track ${tracks.length + 1}`,
+      buffer: null,
+      gain: 1,
+      pan: 0,
+      mute: false,
+      solo: false,
+      eqLow: 0,
+      eqMid: 0,
+      eqHigh: 0,
+      reverb: 0.15,
+      delay: 0,
+      delayTime: 0.3,
+      delayFeedback: 0.35,
+      recordedAt: Date.now(),
+      color: COLORS[tracks.length % COLORS.length],
+    };
+    setTracks((prev) => [...prev, t]);
+    if (t.buffer) engineRef.current?.createTrackGraph(t);
+  }, [tracks.length]);
+
+  const reorderTracks = useCallback((from: number, to: number) => {
+    setTracks((prev) => {
+      const arr = [...prev];
+      const [moved] = arr.splice(from, 1);
+      arr.splice(to, 0, moved);
+      return arr;
+    });
+  }, []);
+
+  const importFile = useCallback(async (file: File) => {
+    setImportBusy(true);
+    setImportStatus("Importing " + file.name + "…");
+    try {
+      await engineRef.current?.resume();
+      const buf = await fileToAudioBuffer(file, engineRef.current!.ctx);
+      const t: Track = {
+        id: newId(),
+        name: file.name.replace(/\.[^.]+$/, ""),
+        buffer: buf,
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        eqLow: 0,
+        eqMid: 0,
+        eqHigh: 0,
+        reverb: 0.15,
+        delay: 0,
+        delayTime: 0.3,
+        delayFeedback: 0.35,
+        recordedAt: Date.now(),
+        color: COLORS[tracks.length % COLORS.length],
+      };
+      setTracks((prev) => [...prev, t]);
+      engineRef.current?.createTrackGraph(t);
+      setImportStatus("Imported " + file.name);
+    } catch (e: any) {
+      setImportStatus("Import failed: " + (e?.message ?? e));
+    } finally {
+      setImportBusy(false);
+    }
+  }, [tracks.length]);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files);
+    files.forEach((f) => importFile(f));
+  }, [importFile]);
+
+  const aiSoundEngineer = useCallback(async () => {
+    setAiEngineerBusy(true);
+    setAiEngineerStatus("AI Sound Engineer analyzing…");
+    try {
+      await engineRef.current?.resume();
+      // Heuristic auto-mix
+      const n = tracks.length || 1;
+      setTracks((prev) =>
+        prev.map((t, i) => {
+          if (!t.buffer) return t;
+          // gain stage to -12 dBFS-ish, pan spread
+          const pan = n > 1 ? (i / (n - 1)) * 1.2 - 0.6 : 0;
+          const next = { ...t, gain: 0.85, pan: Math.max(-1, Math.min(1, pan)), eqLow: -1, eqMid: 0, eqHigh: 1.5 };
+          engineRef.current?.updateTrack(next);
+          return next;
+        })
+      );
+      // master chain: gentle
+      setMaster((m) => ({
+        ...m,
+        inputGain: 1,
+        lowCut: 30,
+        eqLow: -0.5,
+        eqMid: 0,
+        eqHigh: 1.5,
+        compThreshold: -16,
+        compRatio: 2.5,
+        compAttack: 0.005,
+        compRelease: 0.12,
+        limiterThreshold: -1,
+        outputGain: 0,
+        targetLufs: -14,
+      }));
+      // LLM suggestions (optional)
+      const prov = hasKey("openai") ? "openai" : hasKey("anthropic") ? "anthropic" : null;
+      if (prov) {
+        setAiEngineerStatus("Consulting AI for genre polish…");
+        const res = await chatComplete(prov as any, [
+          { role: "system", content: "You are a mastering engineer. Reply with ONLY JSON keys: inputGain, lowCut, eqLow, eqMid, eqHigh, compThreshold, compRatio, compAttack, compRelease, limiterThreshold, outputGain, targetLufs." },
+          { role: "user", content: `Polish a ${n}-track vocal production for streaming (target -14 LUFS).` },
+        ]);
+        try {
+          const cleaned = res.replace(/```json|```/g, "").trim();
+          const parsed = JSON.parse(cleaned);
+          const clamp = (v: any, min: number, max: number, fallback: number) => {
+            const x = typeof v === "number" ? v : parseFloat(v);
+            if (isNaN(x)) return fallback;
+            return Math.min(max, Math.max(min, x));
+          };
+          setMaster((m) => ({
+            ...m,
+            inputGain: clamp(parsed.inputGain, 0, 2, m.inputGain),
+            lowCut: clamp(parsed.lowCut, 20, 200, m.lowCut),
+            eqLow: clamp(parsed.eqLow, -12, 12, m.eqLow),
+            eqMid: clamp(parsed.eqMid, -12, 12, m.eqMid),
+            eqHigh: clamp(parsed.eqHigh, -12, 12, m.eqHigh),
+            compThreshold: clamp(parsed.compThreshold, -40, 0, m.compThreshold),
+            compRatio: clamp(parsed.compRatio, 1, 10, m.compRatio),
+            compAttack: clamp(parsed.compAttack, 0.001, 0.1, m.compAttack),
+            compRelease: clamp(parsed.compRelease, 0.05, 0.5, m.compRelease),
+            limiterThreshold: clamp(parsed.limiterThreshold, -6, 0, m.limiterThreshold),
+            outputGain: clamp(parsed.outputGain, -6, 6, m.outputGain),
+            targetLufs: clamp(parsed.targetLufs, -20, -6, m.targetLufs),
+          }));
+        } catch {}
+      }
+      setAiEngineerStatus("AI Sound Engineer applied mix + master settings. Ready to export.");
+    } catch (e: any) {
+      setAiEngineerStatus("Error: " + (e?.message ?? e));
+    } finally {
+      setAiEngineerBusy(false);
+    }
+  }, [tracks.length]);
 
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];
@@ -155,22 +336,26 @@ export default function Studio() {
     downloadBlob(wav, "mix.wav");
   }, [tracks, master]);
 
+  const selected = tracks.find((t) => t.id === selectedId) ?? null;
+
   return (
     <div className="min-h-screen flex flex-col">
       <header className="flex items-center justify-between px-6 py-3 border-b border-white/5 bg-black/30 backdrop-blur">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-[#7c5cff] to-[#2dd4bf] flex items-center justify-center font-bold text-black">
-            VS
-          </div>
+          <img src="/logo.svg" alt="teChia Studio" className="w-9 h-9" />
           <div>
-            <div className="font-semibold leading-tight">Vocal Studio</div>
-            <div className="text-xs text-[#8a90a2]">
-            Mouth → Master · free core, your API
-            {typeof window !== "undefined" && (window as any).__TAURI__ ? " · Desktop" : ""}
-          </div>
+            <div className="font-semibold leading-tight">teChia Studio (tS)</div>
+            <div className="text-xs text-[#8a90a2]">Mouth → Master · production grade · free core, your API</div>
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={aiSoundEngineer}
+            disabled={aiEngineerBusy || tracks.length === 0}
+            className="px-3 py-1.5 text-sm rounded-md bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold disabled:opacity-50"
+          >
+            {aiEngineerBusy ? "Engineering…" : "🎛 AI Sound Engineer"}
+          </button>
           <button
             onClick={() => setSettingsOpen(true)}
             className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10"
@@ -180,18 +365,77 @@ export default function Studio() {
         </div>
       </header>
 
-      <Transport
-        isRecording={isRecording}
-        isPlaying={isPlaying}
-        level={level}
-        playhead={playhead}
-        onRecord={toggleRecord}
-        onPlay={play}
-        onStop={stop}
-        trackCount={tracks.length}
-      />
+      {aiEngineerStatus && (
+        <div className="px-6 py-2 text-xs text-[#2dd4bf] bg-[#2dd4bf]/5 border-b border-white/5">{aiEngineerStatus}</div>
+      )}
 
-      <div className="flex flex-1 min-h-0">
+      <div className="flex items-center gap-3 px-6 py-3 border-b border-white/5 bg-[#0d1017]">
+        {!isRecording && (
+          <button
+            onClick={startRecord}
+            className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-sm"
+          >
+            ● Record
+          </button>
+        )}
+        {isRecording && !isPaused && (
+          <button onClick={pauseRecord} className="px-4 py-2 rounded-full bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-sm">
+            ❚❚ Pause
+          </button>
+        )}
+        {isRecording && isPaused && (
+          <button onClick={resumeRecord} className="px-4 py-2 rounded-full bg-green-500 hover:bg-green-400 text-black font-bold text-sm">
+            ▶ Resume
+          </button>
+        )}
+        {isRecording && (
+          <button onClick={stopRecord} className="px-4 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white font-bold text-sm">
+            ■ Stop
+          </button>
+        )}
+        <button
+          onClick={isPlaying ? stop : play}
+          className="px-4 py-2 rounded-full bg-[#7c5cff] hover:bg-[#6a4df0] text-white font-bold text-sm"
+        >
+          {isPlaying ? "■ Stop" : "▶ Play"}
+        </button>
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={importBusy}
+          className="px-4 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm disabled:opacity-50"
+        >
+          {importBusy ? "Importing…" : "⬆ Import Instrumental"}
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*,video/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            files.forEach((f) => importFile(f));
+            e.target.value = "";
+          }}
+        />
+        <button
+          onClick={addTrack}
+          className="px-3 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm"
+          title="Add track"
+        >
+          + Track
+        </button>
+        <div className="flex-1 text-xs text-[#8a90a2]">
+          {isRecording ? (isPaused ? "Paused" : "Recording…") : importStatus || `Playhead: ${playhead.toFixed(2)}s · ${tracks.length} track(s)`}
+        </div>
+        <div className="text-xs text-[#8a90a2]">Input level: {(level * 100).toFixed(0)}%</div>
+      </div>
+
+      <div
+        className="flex flex-1 min-h-0"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+      >
         <aside className="w-64 border-r border-white/5 bg-[#0f1219] p-3 overflow-y-auto scrollbar">
           <div className="text-xs uppercase tracking-wide text-[#8a90a2] mb-2">Workspace</div>
           {(
@@ -230,6 +474,7 @@ export default function Studio() {
               onRemove={removeTrack}
               onRename={renameTrack}
               onUpdate={updateTrack}
+              onReorder={reorderTracks}
             />
           )}
           {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
