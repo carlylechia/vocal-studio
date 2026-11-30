@@ -160,7 +160,7 @@ export function TrackCard({
       }}
     >
       {/* header */}
-      <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5 min-w-0">
+      <div className="relative flex items-center gap-2 px-3 pt-2.5 pb-1.5 min-w-0">
         <span
           draggable
           onDragStart={(e) => {
@@ -218,13 +218,18 @@ export function TrackCard({
           aria-label="Track name"
         />
 
-        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+        <div className="hidden md:flex items-center gap-1.5 shrink-0 pr-1">
           <span className="text-[10px] uppercase tracking-wider text-[#7f879b] bg-white/[0.045] border border-white/5 px-1.5 py-0.5 rounded">
             {KIND_LABEL[track.kind]}
           </span>
           {recordingTarget && (
             <span className="text-[10px] uppercase tracking-wider text-[#ff8fa3] bg-[#ff5c7a]/15 border border-[#ff5c7a]/30 px-1.5 py-0.5 rounded rec-pulse">
               Rec
+            </span>
+          )}
+          {fxCount > 0 && (
+            <span className="text-[10px] text-[#b9a6ff] bg-[#7c5cff]/12 border border-[#7c5cff]/25 px-1.5 py-0.5 rounded tabular" title={`${fxCount} active effect${fxCount > 1 ? "s" : ""}`}>
+              FX {fxCount}
             </span>
           )}
           {track.buffer && (
@@ -236,7 +241,7 @@ export function TrackCard({
         </div>
 
         {/* quick actions */}
-        <div className={`track-actions flex items-center gap-0.5 ${menuOpen ? "open" : ""}`}>
+        <div className={`track-actions ${menuOpen ? "open" : ""}`}>
           <div className="hidden sm:flex items-center gap-0.5">
             <button className="icon-btn" title="Record into this track" onClick={(e) => { e.stopPropagation(); onRecord(); }}>
               <IconMic size={14} />
@@ -412,18 +417,9 @@ export function TrackCard({
               <option value="6">+6 dB</option>
             </select>
 
-            <div className="hidden sm:block">
+            <div className="hidden xl:block">
               <LevelMeter trackId={track.id} />
             </div>
-
-            <button
-              onClick={(e) => { e.stopPropagation(); onOpenFX(); }}
-              className="ml-auto btn btn-sm !bg-white/[0.04] !border-white/10 text-[#a7aec1]"
-              title="Plugins"
-            >
-              <IconSliders size={12} />
-              FX{fxCount > 0 ? ` · ${fxCount}` : ""}
-            </button>
           </div>
         </div>
       ) : (

@@ -287,6 +287,18 @@ input[type="checkbox"] {
   box-shadow: 0 0 0 1px rgba(124, 92, 255, 0.28), 0 18px 50px -30px rgba(124, 92, 255, 0.55);
 }
 .track-actions {
+  position: absolute;
+  right: 8px;
+  top: 7px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, rgba(19, 22, 31, 0) 0%, rgba(19, 22, 31, 0.94) 12%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   opacity: 0;
   transform: translateY(-2px);
   transition: opacity 0.15s ease, transform 0.15s ease;
