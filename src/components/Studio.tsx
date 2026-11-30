@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getEngine, type AudioEngine, type Track, type MasterSettings, DEFAULT_MASTER } from "@/lib/audio/engine";
 import { MicRecorder } from "@/lib/audio/recorder";
 import { renderMix, audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
+import { renderSynth } from "@/lib/audio/synth";
+import { renderDrums } from "@/lib/audio/drums";
 import { loadKeys, chatComplete, hasKey } from "@/lib/ai/keys";
 import { encodeMp3 } from "@/lib/export/mp3";
 import { TrackList } from "./TrackList";
@@ -17,6 +19,7 @@ import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
 import { PianoRoll } from "./PianoRoll";
 import { SpectrumAnalyzer } from "./SpectrumAnalyzer";
+import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
@@ -62,7 +65,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -78,6 +81,7 @@ export default function Studio() {
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const historyRef = useRef<{ tracks: Track[]; master: MasterSettings; projectName: string }[]>([]);
   const historyIndexRef = useRef(-1);
   const isRestoringRef = useRef(false);
@@ -580,6 +584,53 @@ export default function Studio() {
     return () => clearTimeout(t);
   }, [tracks, master, projectName, projectId, projects, refreshProjects]);
 
+  const insertAsset = useCallback(async (asset: any) => {
+    try {
+      await engineRef.current?.resume();
+      let buf: AudioBuffer | null = null;
+      if (asset.type === "midi") {
+        buf = await renderSynth(asset.data);
+      } else if (asset.type === "drums") {
+        const dur = Math.max(...asset.data.map((h: any) => h.time), 1) + 1;
+        buf = await renderDrums(asset.data, dur);
+      }
+      if (!buf) return;
+      const t: Track = {
+        id: newId(),
+        name: asset.name,
+        kind: "instrumental",
+        playing: true,
+        buffer: buf,
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        eqLow: 0,
+        eqMid: 0,
+        eqHigh: 0,
+        reverb: 0.15,
+        delay: 0,
+        delayTime: 0.3,
+        delayFeedback: 0.35,
+        chorus: 0,
+        chorusRate: 0.8,
+        chorusDepth: 0.003,
+        saturation: 0,
+        limiterThreshold: -1,
+        sidechain: false,
+        sidechainAmount: 0.8,
+        sidechainTrigger: "mix",
+        recordedAt: Date.now(),
+        color: COLORS[tracks.length % COLORS.length],
+      };
+      setTracks((prev) => [...prev, t]);
+      engineRef.current?.createTrackGraph(t);
+      setImportStatus("Inserted asset: " + asset.name);
+    } catch (e: any) {
+      setImportStatus("Insert failed: " + (e?.message ?? e));
+    }
+  }, [tracks.length]);
+
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];
     const buf = await renderMix(playable, master);
@@ -718,7 +769,8 @@ export default function Studio() {
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
       >
-        <aside className="w-64 border-r border-white/5 bg-[#0f1219] p-3 overflow-y-auto scrollbar">
+        <aside className={`${sidebarOpen ? "block" : "hidden"} md:block w-64 border-r border-white/5 bg-[#0f1219] p-3 overflow-y-auto scrollbar absolute md:static z-30 h-full`}>
+          <button onClick={() => setSidebarOpen(false)} className="md:hidden mb-2 text-xs text-[#8a90a2]">Close ✕</button>
           <div className="text-xs uppercase tracking-wide text-[#8a90a2] mb-2">Workspace</div>
           {(
             [
@@ -731,6 +783,7 @@ export default function Studio() {
               ["drums", "Beatbox→Drums"],
               ["piano", "Piano Roll"],
               ["analyzer", "Spectrum"],
+              ["assets", "Assets"],
               ["ai", "AI Assist"],
             ] as const
           ).map(([k, label]) => (
@@ -774,6 +827,7 @@ export default function Studio() {
           {tab === "drums" && <BeatboxToDrums tracks={tracks} />}
           {tab === "piano" && <PianoRoll />}
           {tab === "analyzer" && <SpectrumAnalyzer />}
+          {tab === "assets" && <AssetLibrary onInsert={insertAsset} />}
           {tab === "ai" && <AIPanel tracks={tracks} />}
         </main>
       </div>
