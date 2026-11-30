@@ -33,7 +33,9 @@ export function Timeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [px, setPx] = useState(60);
   const [snap, setSnap] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [snapLines, setSnapLines] = useState<number[]>([]);
+  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null);const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
@@ -61,13 +63,36 @@ export function Timeline({
     const dx = e.clientX - d.pointerStartX;
     const dt = dx / px;
     const raw = d.baseStart + dt;
-    const snapped = Math.max(0, Math.round(raw * 100) / 100);
+    let snapped = raw;
+    if (snap) {
+      const grid = beat > 0 ? beat : 0.01;
+      snapped = Math.round(raw / grid) * grid;
+    }
+    snapped = Math.max(0, Math.round(snapped * 1000) / 1000);
+    const me = tracks.find((t) => t.id === d.id);
+    const lines: number[] = [];
+    if (me?.buffer) {
+      const myStart = snapped;
+      const myLen = (me.trimEnd ?? me.buffer.duration) - (me.offset ?? 0);
+      const myEnd = myStart + myLen;
+      for (const o of tracks) {
+        if (o.id === d.id || !o.buffer) continue;
+        const oStart = o.start ?? 0;
+        const oEnd = oStart + ((o.trimEnd ?? o.buffer.duration) - (o.offset ?? 0));
+        if (Math.abs(myStart - oStart) < 0.05) lines.push(oStart);
+        if (Math.abs(myStart - oEnd) < 0.05) lines.push(oEnd);
+        if (Math.abs(myEnd - oStart) < 0.05) lines.push(oStart);
+        if (Math.abs(myEnd - oEnd) < 0.05) lines.push(oEnd);
+      }
+    }
+    setSnapLines(lines);
     onUpdate(d.id, { start: snapped });
   };
 
   const onPointerUp = () => {
     dragRef.current = null;
     setDraggingId(null);
+    setSnapLines([]);
   };
 
   const ticks: number[] = [];
@@ -208,6 +233,10 @@ export function Timeline({
                     <div
                       onClick={() => setSelectedId(t.id)}
                       onPointerDown={(e) => onPointerDownClip(e, t)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setCtxMenu({ id: t.id, x: e.clientX, y: e.clientY });
+                      }}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
                       className={`absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
@@ -273,6 +302,55 @@ export function Timeline({
                 </div>
               );
             })}
+
+            {/* snap lines */}
+            {snapLines.map((t, i) => (
+              <div
+                key={`snap${i}`}
+                className="absolute top-6 bottom-0 w-px bg-[#2dd4bf] z-20 pointer-events-none"
+                style={{ left: 120 + t * px }}
+              />
+            ))}
+
+            {/* context menu */}
+            {ctxMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setCtxMenu(null)} />
+                <div className="fixed z-50 menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      const t = tracks.find((x) => x.id === ctxMenu.id);
+                      if (t) onUpdate(ctxMenu.id, { start: 0 });
+                      setCtxMenu(null);
+                    }}
+                  >
+                    Reset position
+                  </button>
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      const t = tracks.find((x) => x.id === ctxMenu.id);
+                      if (t) onUpdate(ctxMenu.id, { mute: !t.mute });
+                      setCtxMenu(null);
+                    }}
+                  >
+                    Toggle mute
+                  </button>
+                  <div className="menu-sep" />
+                  <button
+                    className="menu-item danger"
+                    onClick={() => {
+                      const id = ctxMenu.id;
+                      setCtxMenu(null);
+                      (window as any).__tsDeleteTrack?.(id);
+                    }}
+                  >
+                    Delete clip
+                  </button>
+                </div>
+              </>
+            )}
 
             {/* playhead */}
             <div

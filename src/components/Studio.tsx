@@ -477,6 +477,10 @@ export default function Studio() {
     [detailTrackId, stop, notify]
   );
 
+  useEffect(() => {
+    if (typeof window !== "undefined") (window as any).__tsDeleteTrack = (id: string) => removeTrack(id);
+  }, [removeTrack]);
+
   const updateTrack = useCallback((id: string, patch: Partial<Track>) => {
     setTracks((prev) => {
       const next = prev.map((t) => (t.id === id ? { ...t, ...patch } : t));
