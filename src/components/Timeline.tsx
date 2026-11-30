@@ -32,6 +32,7 @@ export function Timeline({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [px, setPx] = useState(60);
+  const [snap, setSnap] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
@@ -89,6 +90,15 @@ export function Timeline({
             <input type="range" min={20} max={200} step={5} value={px} onChange={(e) => setPx(parseFloat(e.target.value))} className="w-24 slider-mini" />
             <span className="tabular">{px} px/s</span>
           </label>
+          <button
+            onClick={() => setSnap((v) => !v)}
+            className={`px-2 py-1 rounded text-[10px] border transition ${
+              snap ? "bg-[#7c5cff]/20 border-[#7c5cff]/40 text-white" : "bg-white/[0.04] border-white/10 text-[#8a90a2]"
+            }`}
+            title="Snap to grid"
+          >
+            Snap {snap ? "on" : "off"}
+          </button>
           <span className="ml-auto">
             Playhead: <span className="text-[#c8cee0] tabular">{fmtMs(playhead)}</span>
           </span>
