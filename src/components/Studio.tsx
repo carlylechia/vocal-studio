@@ -9,6 +9,7 @@ import { renderDrums } from "@/lib/audio/drums";
 import { loadKeys, chatComplete, hasKey } from "@/lib/ai/keys";
 import { encodeMp3 } from "@/lib/export/mp3";
 import { TrackList } from "./TrackList";
+import { VocalChain } from "./VocalChain";
 import { Timeline } from "./Timeline";
 import { TrackDetail } from "./TrackDetail";
 import { Transport } from "./Transport";
@@ -70,7 +71,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "timeline" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "timeline" | "vocal" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -1032,6 +1033,7 @@ export default function Studio() {
     {
       group: "Create",
       items: [
+        { key: "vocal", label: "Vocal Chain", icon: <IconSparkles size={15} /> },
         { key: "piano", label: "Piano Roll", icon: <IconPiano size={15} /> },
         { key: "drums", label: "Beatbox → Drums", icon: <IconDrum size={15} /> },
         { key: "midi", label: "Vocal → MIDI", icon: <IconWave size={15} /> },
@@ -1276,6 +1278,9 @@ export default function Studio() {
             {tab === "timeline" && (
               <Timeline tracks={tracks} playhead={playhead} isPlaying={isPlaying} onUpdate={updateTrack} onSeek={seek} />
             )}
+            {tab === "vocal" && (
+              <VocalChain tracks={tracks} selectedId={selectedId} onSelectTrack={setSelectedId} onUpdate={updateTrack} onToast={notify} />
+            )}
             {tab === "tracks" && (
               <>
                 <div className="flex items-end justify-between mb-3">
@@ -1321,6 +1326,7 @@ export default function Studio() {
                   onExportStem={exportStem}
                   onMakeInstrumental={makeInstrumental}
                   onDenoise={denoiseTrack}
+                  onVoiceChain={(id) => { setSelectedId(id); setTab("vocal"); }}
                   onEditSelection={editSelection}
                   onSeek={seek}
                   onToggleTrackPlay={toggleTrackPlay}

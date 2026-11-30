@@ -61,6 +61,7 @@ export function TrackCard({
   onExportStem,
   onMakeInstrumental,
   onDenoise,
+  onVoiceChain,
   onEditSelection,
   onSeek,
   onTogglePlay,
@@ -90,6 +91,7 @@ export function TrackCard({
   onExportStem: () => void;
   onMakeInstrumental: () => void;
   onDenoise: () => void;
+  onVoiceChain: () => void;
   onEditSelection: (action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
   onSeek: (sec: number) => void;
   onTogglePlay: () => void;
@@ -278,6 +280,9 @@ export function TrackCard({
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onDenoise(); }}>
                   <IconWave size={14} /> Denoise (studio)
+                </button>
+                <button className="menu-item" onClick={() => { setMenuOpen(false); onVoiceChain(); }}>
+                  <IconSparkles size={14} /> Voice beautify…
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onMakeInstrumental(); }}>
                   <IconSparkles size={14} /> Make instrumental

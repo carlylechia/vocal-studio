@@ -25,6 +25,7 @@ export function TrackList({
   onExportStem,
   onMakeInstrumental,
   onDenoise,
+  onVoiceChain,
   onEditSelection,
   onSeek,
   onToggleTrackPlay,
@@ -53,6 +54,7 @@ export function TrackList({
   onExportStem: (id: string) => void;
   onMakeInstrumental: (id: string) => void;
   onDenoise: (id: string) => void;
+  onVoiceChain: (id: string) => void;
   onEditSelection: (id: string, action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
   onSeek: (sec: number) => void;
   onToggleTrackPlay: (id: string) => void;
@@ -114,6 +116,7 @@ export function TrackList({
           onExportStem={() => onExportStem(t.id)}
           onMakeInstrumental={() => onMakeInstrumental(t.id)}
           onDenoise={() => onDenoise(t.id)}
+          onVoiceChain={() => onVoiceChain(t.id)}
           onEditSelection={(action, start, end) => onEditSelection(t.id, action, start, end)}
           onSeek={onSeek}
           onTogglePlay={() => onToggleTrackPlay(t.id)}
