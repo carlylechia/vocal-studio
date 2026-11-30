@@ -194,7 +194,13 @@ export function TrackCard({
               ? "bg-[#2dd4bf] text-black"
               : "bg-white/6 text-[#c8cee0] hover:bg-white/12"
           } disabled:opacity-30`}
-          title={track.playing === false ? "Play track" : "Pause track"}
+          title={
+            !isPlaying
+              ? "Play session"
+              : track.playing === false
+              ? "Unmute this track in the mix"
+              : "Mute this track in the mix"
+          }
         >
           {isPlaying && track.playing !== false ? <IconPause size={12} /> : <IconPlay size={12} />}
         </button>

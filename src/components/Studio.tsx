@@ -400,6 +400,17 @@ export default function Studio() {
     (id: string) => {
       const t = tracksRef.current.find((x) => x.id === id);
       if (!t) return;
+      // If the transport is stopped, a track's play button starts the session
+      // instead of silently flipping a flag the user cannot hear.
+      if (!isPlayingRef.current) {
+        if (!t.playing) {
+          const next = tracksRef.current.map((x) => (x.id === id ? { ...x, playing: true } : x));
+          tracksRef.current = next;
+          setTracks(next);
+        }
+        play();
+        return;
+      }
       const turningOn = t.playing === false;
       const next = tracksRef.current.map((x) => (x.id === id ? { ...x, playing: turningOn } : x));
       tracksRef.current = next;
@@ -419,7 +430,7 @@ export default function Studio() {
         eng.stopTrack(id);
       }
     },
-    [currentPos]
+    [currentPos, play]
   );
 
   const removeTrack = useCallback(
