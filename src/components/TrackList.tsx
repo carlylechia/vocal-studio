@@ -27,6 +27,8 @@ export function TrackList({
   onDenoise,
   onVoiceChain,
   onToggleLoop,
+  onSplitAtPlayhead,
+  onSplitSelection,
   onLoopSelection,
   onEditSelection,
   onSeek,
@@ -57,6 +59,8 @@ export function TrackList({
   onMakeInstrumental: (id: string) => void;
   onDenoise: (id: string) => void;
   onVoiceChain: (id: string) => void;
+  onSplitAtPlayhead: (id: string) => void;
+  onSplitSelection: (id: string, start: number, end: number) => void;
   onToggleLoop: (id: string) => void;
   onLoopSelection: (id: string, start: number, end: number) => void;
   onEditSelection: (id: string, action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
@@ -122,6 +126,8 @@ export function TrackList({
           onDenoise={() => onDenoise(t.id)}
           onVoiceChain={() => onVoiceChain(t.id)}
           onToggleLoop={() => onToggleLoop(t.id)}
+          onSplitAtPlayhead={() => onSplitAtPlayhead(t.id)}
+          onSplitSelection={(st, en) => onSplitSelection(t.id, st, en)}
           onLoopSelection={(s, e) => onLoopSelection(t.id, s, e)}
           onEditSelection={(action, start, end) => onEditSelection(t.id, action, start, end)}
           onSeek={onSeek}

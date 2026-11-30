@@ -10,11 +10,13 @@ export function WaveformEditor({
   height = 84,
   offset,
   trimEnd,
+  clipStart = 0,
   playhead,
   active = false,
   selection,
   onSelectionChange,
   onTrimChange,
+  onStartChange,
   onSeek,
   onOpenDetail,
 }: {
@@ -23,11 +25,13 @@ export function WaveformEditor({
   height?: number;
   offset: number;
   trimEnd: number | null;
+  clipStart?: number;
   playhead: number;
   active?: boolean;
   selection: Selection;
   onSelectionChange: (s: Selection) => void;
   onTrimChange: (offset: number, trimEnd: number | null) => void;
+  onStartChange?: (start: number) => void;
   onSeek?: (sec: number) => void;
   onOpenDetail?: () => void;
 }) {
@@ -35,13 +39,14 @@ export function WaveformEditor({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(600);
   const [hover, setHover] = useState(false);
-  const [dragging, setDragging] = useState<null | "left" | "right" | "select">(null);
+  const [dragging, setDragging] = useState<null | "left" | "right" | "select" | "move">(null);
   const drag = useRef<{
-    type: "left" | "right" | "select" | null;
+    type: "left" | "right" | "select" | "move" | null;
     anchorTime: number;
     startOffset: number;
     startTrimEnd: number;
     moved: boolean;
+    baseStart?: number;
   }>({ type: null, anchorTime: 0, startOffset: 0, startTrimEnd: 0, moved: false });
 
   const duration = buffer.duration || 1;
@@ -245,6 +250,10 @@ export function WaveformEditor({
     } else if (Math.abs(x - rightX) <= grab) {
       drag.current = { type: "right", anchorTime: t, startOffset: offset, startTrimEnd: end, moved: false };
       setDragging("right");
+    } else if (x < leftX || x > rightX) {
+      // dragging in the trimmed-out region moves the whole clip
+      drag.current = { type: "move", anchorTime: t, startOffset: offset, startTrimEnd: end, moved: false, baseStart: clipStart };
+      setDragging("move");
     } else {
       drag.current = { type: "select", anchorTime: t, startOffset: offset, startTrimEnd: end, moved: false };
       setDragging("select");
@@ -260,6 +269,11 @@ export function WaveformEditor({
     if (d.type === "left") {
       const next = Math.max(0, Math.min(d.startTrimEnd - 0.05, t));
       onTrimChange(next, d.startTrimEnd >= duration - 0.001 ? null : d.startTrimEnd);
+    } else if (d.type === "move") {
+      const dt = t - d.anchorTime;
+      const base = (d as any).baseStart ?? clipStart;
+      const snapped = Math.max(0, Math.round((base + dt) * 100) / 100);
+      onStartChange?.(snapped);
     } else if (d.type === "right") {
       const next = Math.min(duration, Math.max(d.startOffset + 0.05, t));
       onTrimChange(d.startOffset, next >= duration - 0.001 ? null : next);

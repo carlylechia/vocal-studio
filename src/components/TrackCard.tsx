@@ -63,6 +63,8 @@ export function TrackCard({
   onDenoise,
   onVoiceChain,
   onToggleLoop,
+  onSplitAtPlayhead,
+  onSplitSelection,
   onLoopSelection,
   onEditSelection,
   onSeek,
@@ -94,6 +96,8 @@ export function TrackCard({
   onMakeInstrumental: () => void;
   onDenoise: () => void;
   onVoiceChain: () => void;
+  onSplitAtPlayhead: () => void;
+  onSplitSelection: (start: number, end: number) => void;
   onToggleLoop: () => void;
   onLoopSelection: (start: number, end: number) => void;
   onEditSelection: (action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
@@ -291,6 +295,9 @@ export function TrackCard({
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onDenoise(); }}>
                   <IconWave size={14} /> Denoise (studio)
                 </button>
+                <button className="menu-item" onClick={() => { setMenuOpen(false); onSplitAtPlayhead(); }}>
+                  ✂ Split at playhead
+                </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onToggleLoop(); }}>
                   ↻ {track.loop ? "Unloop track" : "Loop track"}
                 </button>
@@ -355,6 +362,8 @@ export function TrackCard({
             height={78}
             offset={offset}
             trimEnd={trimEnd}
+            clipStart={track.start ?? 0}
+            onStartChange={(st) => onUpdate({ start: st })}
             playhead={playheadInBuffer}
             active={isPlaying || recordingTarget}
             selection={selection}
@@ -378,6 +387,7 @@ export function TrackCard({
               </span>
               <button className="btn btn-sm" onClick={() => applySelection("cut")}>Ripple delete</button>
               <button className="btn btn-sm" onClick={() => applySelection("silence")}>Cut (leave gap)</button>
+              <button className="btn btn-sm" onClick={() => { if (selection) onSplitSelection(selection.start, selection.end); }}>Split selection</button>
               <button className="btn btn-sm" onClick={() => { if (selection) onLoopSelection(selection.start, selection.end); }}>Loop selection</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeIn")}>Fade in</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeOut")}>Fade out</button>

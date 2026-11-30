@@ -596,6 +596,91 @@ export default function Studio() {
     [applyBufferEdit]
   );
 
+  const splitAt = useCallback(
+    (id: string, splitTime: number) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      const start = t.start ?? 0;
+      const off = t.offset ?? 0;
+      const end = t.trimEnd ?? t.buffer.duration;
+      const aStart = start + off;
+      const aEnd = start + end;
+      if (splitTime <= aStart + 0.02 || splitTime >= aEnd - 0.02) {
+        notify("Split point is outside this clip.", "err");
+        return;
+      }
+      const splitBuf = splitTime - start;
+      const bufA = trimBuffer(t.buffer, off, splitBuf);
+      const bufB = trimBuffer(t.buffer, splitBuf, end);
+      const colorA = t.color;
+      const colorB = COLORS[(tracksRef.current.length + 1) % COLORS.length];
+      const trackA: Track = {
+        ...t,
+        id: newId(),
+        name: `${t.name} (1)`,
+        buffer: bufA,
+        offset: 0,
+        trimEnd: null,
+        start: aStart,
+        color: colorA,
+      };
+      const trackB: Track = {
+        ...t,
+        id: newId(),
+        name: `${t.name} (2)`,
+        buffer: bufB,
+        offset: 0,
+        trimEnd: null,
+        start: start + splitBuf,
+        color: colorB,
+      };
+      setTracks((prev) => {
+        const idx = prev.findIndex((x) => x.id === id);
+        const next = [...prev];
+        if (idx >= 0) next.splice(idx, 1, trackA, trackB);
+        else next.push(trackA, trackB);
+        tracksRef.current = next;
+        return next;
+      });
+      engineRef.current?.removeTrack(id);
+      engineRef.current?.createTrackGraph(trackA);
+      engineRef.current?.createTrackGraph(trackB);
+      engineRef.current?.applyMix(tracksRef.current);
+      notify("Split into two clips — drag each to reposition.");
+    },
+    [notify]
+  );
+
+  const splitAtPlayhead = useCallback(
+    (id: string) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      if (!isPlayingRef.current && playheadRef.current === 0) {
+        // allow split at 0? require a playhead; if 0, split at middle as fallback
+      }
+      splitAt(id, playheadRef.current || (t.start ?? 0) + (t.offset ?? 0) + (t.buffer.duration - (t.offset ?? 0)) / 2);
+    },
+    [splitAt]
+  );
+
+  const splitSelection = useCallback(
+    (id: string, s: number, e: number) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      const base = t.start ?? 0;
+      // split at selection start, then at selection end (sequential)
+      splitAt(id, base + s);
+      // after first split, the middle piece is the second track; split its end
+      setTimeout(() => {
+        const mid = tracksRef.current.find((x) => x.name === `${t.name} (2)` || x.name === `${t.name} (1)`);
+        // best-effort: split the piece whose start matches base+s
+        const piece = tracksRef.current.find((x) => Math.abs((x.start ?? 0) - (base + s)) < 0.001);
+        if (piece) splitAt(piece.id, base + e);
+      }, 50);
+    },
+    [splitAt]
+  );
+
   const denoiseTrack = useCallback(
     (id: string) => {
       const t = tracksRef.current.find((x) => x.id === id);
@@ -1368,6 +1453,8 @@ export default function Studio() {
                   onMakeInstrumental={makeInstrumental}
                   onDenoise={denoiseTrack}
                   onVoiceChain={(id) => { setSelectedId(id); setTab("vocal"); }}
+                  onSplitAtPlayhead={splitAtPlayhead}
+                  onSplitSelection={splitSelection}
                   onToggleLoop={(id) => updateTrack(id, { loop: !tracks.find((t) => t.id === id)?.loop })}
                   onLoopSelection={(id, s, e) => {
                     const t = tracks.find((x) => x.id === id);
