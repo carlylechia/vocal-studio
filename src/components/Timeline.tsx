@@ -3,7 +3,6 @@ import { useRef, useState } from "react";
 import type { Track } from "@/lib/audio/engine";
 import { IconPlay, IconPause } from "./icons";
 
-const PX = 60; // pixels per second
 
 function fmtMs(s: number) {
   const ms = Math.round(s * 1000);
@@ -32,12 +31,13 @@ export function Timeline({
   onMarkersChange: (m: { name: string; time: number }[]) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
+  const [px, setPx] = useState(60);
+  const [selectedId, setSelectedId] = useState<string | null>(null);const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
   const beat = 60 / (tempo || 120);
-  const width = 120 + Math.max(720, Math.ceil((maxEnd + 2) * PX));
+  const width = 120 + Math.max(720, Math.ceil((maxEnd + 2) * px));
 
   const nudge = (id: string, ms: number) => {
     const t = tracks.find((x) => x.id === id);
@@ -58,7 +58,7 @@ export function Timeline({
     const d = dragRef.current;
     if (!d) return;
     const dx = e.clientX - d.pointerStartX;
-    const dt = dx / PX;
+    const dt = dx / px;
     const raw = d.baseStart + dt;
     const snapped = Math.max(0, Math.round(raw * 100) / 100);
     onUpdate(d.id, { start: snapped });
@@ -84,7 +84,11 @@ export function Timeline({
       <div className="panel overflow-hidden">
         <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 text-[10px] text-[#7f879b]">
           <span>Zoom</span>
-          <span className="tabular">{PX} px/s</span>
+          <label className="flex items-center gap-2">
+            <span>Zoom</span>
+            <input type="range" min={20} max={200} step={5} value={px} onChange={(e) => setPx(parseFloat(e.target.value))} className="w-24 slider-mini" />
+            <span className="tabular">{px} px/s</span>
+          </label>
           <span className="ml-auto">
             Playhead: <span className="text-[#c8cee0] tabular">{fmtMs(playhead)}</span>
           </span>
@@ -97,6 +101,12 @@ export function Timeline({
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (!selectedId) return;
+            if (e.key === "ArrowLeft") { e.preventDefault(); nudge(selectedId, e.shiftKey ? -100 : -10); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); nudge(selectedId, e.shiftKey ? 100 : 10); }
+          }}
         >
           <div style={{ width, position: "relative" }}>
             {/* ruler */}
@@ -106,7 +116,7 @@ export function Timeline({
               onDoubleClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const x = e.clientX - rect.left - 120;
-                const t = Math.max(0, x / PX);
+                const t = Math.max(0, x / px);
                 const name = window.prompt("Marker name:", "Cue");
                 if (name) onMarkersChange([...markers, { name, time: Math.round(t * 100) / 100 }]);
               }}
@@ -119,7 +129,7 @@ export function Timeline({
                   <div
                     key={`b${i}`}
                     className="absolute top-0 h-full w-px bg-white/[0.06]"
-                    style={{ left: 120 + t * PX }}
+                    style={{ left: 120 + t * px }}
                   />
                 );
               })}
@@ -127,7 +137,7 @@ export function Timeline({
                 <div
                   key={s}
                   className="absolute top-0 h-full"
-                  style={{ left: 120 + s * PX }}
+                  style={{ left: 120 + s * px }}
                 >
                   <div className="absolute top-0 left-0 h-2 w-px bg-white/25" />
                   {s % 5 === 0 && (
@@ -140,7 +150,7 @@ export function Timeline({
                 <div
                   key={i}
                   className="absolute top-0 h-full cursor-pointer group"
-                  style={{ left: 120 + m.time * PX }}
+                  style={{ left: 120 + m.time * px }}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (window.confirm(`Delete marker "${m.name}"?`)) {
@@ -166,8 +176,8 @@ export function Timeline({
               const off = t.offset ?? 0;
               const end = t.trimEnd ?? t.buffer?.duration ?? 0;
               const len = Math.max(0.05, end - off);
-              const left = start * PX;
-              const w = len * PX;
+              const left = start * px;
+              const w = len * px;
               const isDragging = draggingId === t.id;
               return (
                 <div
@@ -186,11 +196,12 @@ export function Timeline({
                   {/* clip */}
                   {t.buffer && (
                     <div
+                      onClick={() => setSelectedId(t.id)}
                       onPointerDown={(e) => onPointerDownClip(e, t)}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
                       className={`absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
-                        isDragging ? "border-white/70 shadow-lg" : "border-white/15"
+                        isDragging ? "border-white/70 shadow-lg" : selectedId === t.id ? "border-white/50" : "border-white/15"
                       }`}
                       style={{
                         left: 120 + left,
@@ -256,7 +267,7 @@ export function Timeline({
             {/* playhead */}
             <div
               className="absolute top-0 bottom-0 w-px bg-white/90 z-30 pointer-events-none"
-              style={{ left: 120 + playhead * PX }}
+              style={{ left: 120 + playhead * px }}
             >
               <div className="absolute -top-1 -left-1.5 w-3 h-3 rounded-full bg-white" />
             </div>
