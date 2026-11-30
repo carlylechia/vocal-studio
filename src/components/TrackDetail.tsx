@@ -20,12 +20,14 @@ export function TrackDetail({
   onUpdate,
   onClose,
   onOpenFX,
+  onVoiceChain,
   onToast,
 }: {
   track: Track;
   onUpdate: (id: string, patch: Partial<Track>) => void;
   onClose: () => void;
   onOpenFX?: () => void;
+  onVoiceChain?: () => void;
   onToast?: (msg: string) => void;
 }) {
   const [selection, setSelection] = useState<Selection>(null);
@@ -374,6 +376,11 @@ export function TrackDetail({
                   {onOpenFX && (
                     <button className="btn btn-sm mt-2 w-full" onClick={onOpenFX}>
                       Open full plugin rack
+                    </button>
+                  )}
+                  {onVoiceChain && (
+                    <button className="btn btn-sm mt-2 w-full btn-primary" onClick={onVoiceChain}>
+                      ✨ Voice beautify (auto-tune, de-ess…)
                     </button>
                   )}
                 </section>

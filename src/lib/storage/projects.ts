@@ -10,6 +10,7 @@ export type ProjectTrack = {
   offset: number;
   trimEnd: number | null;
   start: number;
+  loop: boolean;
   color: string;
   gain: number;
   pan: number;
@@ -108,6 +109,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     offset: t.offset ?? 0,
     trimEnd: t.trimEnd ?? null,
     start: t.start ?? 0,
+    loop: t.loop ?? false,
     color: t.color,
     gain: t.gain,
     pan: t.pan,
@@ -146,6 +148,7 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     offset: pt.offset ?? 0,
     trimEnd: pt.trimEnd ?? null,
     start: pt.start ?? 0,
+    loop: pt.loop ?? false,
     buffer,
     gain: pt.gain,
     pan: pt.pan,

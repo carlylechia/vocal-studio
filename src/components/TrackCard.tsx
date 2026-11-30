@@ -62,6 +62,8 @@ export function TrackCard({
   onMakeInstrumental,
   onDenoise,
   onVoiceChain,
+  onToggleLoop,
+  onLoopSelection,
   onEditSelection,
   onSeek,
   onTogglePlay,
@@ -92,6 +94,8 @@ export function TrackCard({
   onMakeInstrumental: () => void;
   onDenoise: () => void;
   onVoiceChain: () => void;
+  onToggleLoop: () => void;
+  onLoopSelection: (start: number, end: number) => void;
   onEditSelection: (action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
   onSeek: (sec: number) => void;
   onTogglePlay: () => void;
@@ -129,7 +133,13 @@ export function TrackCard({
     track.sidechain,
   ].filter(Boolean).length;
 
-  const playheadInBuffer = playhead + offset;
+  // Project playhead -> position inside this track's buffer, so the cursor
+  // matches the audio actually being heard (accounts for clip start + trim).
+  const audibleStart = offset;
+  const audibleEnd = end;
+  const inBuf = playhead - (track.start ?? 0);
+  const playheadInBuffer =
+    isPlaying && inBuf >= audibleStart - 0.001 && inBuf <= audibleEnd + 0.001 ? inBuf : -1;
 
   const applySelection = (action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize") => {
     if (!selection) return;
@@ -281,6 +291,9 @@ export function TrackCard({
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onDenoise(); }}>
                   <IconWave size={14} /> Denoise (studio)
                 </button>
+                <button className="menu-item" onClick={() => { setMenuOpen(false); onToggleLoop(); }}>
+                  ↻ {track.loop ? "Unloop track" : "Loop track"}
+                </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onVoiceChain(); }}>
                   <IconSparkles size={14} /> Voice beautify…
                 </button>
@@ -310,6 +323,32 @@ export function TrackCard({
       {/* body */}
       {track.buffer ? (
         <div className="px-3 pb-2.5">
+          <div
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", "move");
+              (window as any).__tsMove = { id: track.id, base: track.start ?? 0, x: e.clientX };
+            }}
+            onDrag={(e) => {
+              const m = (window as any).__tsMove;
+              if (!m || e.clientX === 0) return;
+              const delta = (e.clientX - m.x) / 60;
+              onUpdate({ start: Math.max(0, m.base + delta) });
+            }}
+            onDragEnd={() => {
+              delete (window as any).__tsMove;
+            }}
+            className="mb-1.5 flex items-center gap-2 px-2 py-1 rounded-md bg-white/[0.03] border border-white/5 cursor-grab active:cursor-grabbing select-none hover:bg-white/[0.06] transition"
+            title="Drag to reposition this clip on the timeline"
+          >
+            <span className="text-[#5b6378]">⋮⋮</span>
+            <span className="text-[9px] uppercase tracking-wider text-[#7f879b]">Position</span>
+            <span className="text-[10px] text-[#c8cee0] tabular ml-auto">
+              {Math.round((track.start ?? 0) * 1000)} ms
+            </span>
+            <span className="text-[9px] text-[#5f6779]">drag →</span>
+          </div>
           <WaveformEditor
             buffer={track.buffer}
             color={track.color}
@@ -339,6 +378,7 @@ export function TrackCard({
               </span>
               <button className="btn btn-sm" onClick={() => applySelection("cut")}>Ripple delete</button>
               <button className="btn btn-sm" onClick={() => applySelection("silence")}>Cut (leave gap)</button>
+              <button className="btn btn-sm" onClick={() => { if (selection) onLoopSelection(selection.start, selection.end); }}>Loop selection</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeIn")}>Fade in</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeOut")}>Fade out</button>
               <button className="btn btn-sm" onClick={() => applySelection("denoise")}>Denoise</button>
@@ -359,6 +399,15 @@ export function TrackCard({
                 title="Mute"
               >
                 M
+              </button>
+              <button
+                onClick={(e) => { e.stopPropagation(); onToggleLoop(); }}
+                className={`w-6 h-6 rounded text-[9px] font-bold transition ${
+                  track.loop ? "bg-[#7c5cff]/25 text-[#b9a6ff] border border-[#7c5cff]/40" : "bg-white/5 text-[#8a90a2] hover:bg-white/10 border border-transparent"
+                }`}
+                title="Loop this track's region"
+              >
+                ↻
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); onUpdate({ solo: !track.solo }); }}

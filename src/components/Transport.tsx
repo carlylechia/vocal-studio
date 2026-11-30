@@ -30,6 +30,10 @@ export function Transport({
   recordTargetName,
   importBusy,
   recordWithBacking,
+  tempo,
+  loopEnabled,
+  loopStart,
+  loopEnd,
   onPlay,
   onPause,
   onStop,
@@ -41,6 +45,10 @@ export function Transport({
   onAddTrack,
   onToggleBacking,
   onSeek,
+  onSetTempo,
+  onToggleLoop,
+  onSetLoopStart,
+  onSetLoopEnd,
 }: {
   isPlaying: boolean;
   isRecording: boolean;
@@ -51,6 +59,10 @@ export function Transport({
   recordTargetName?: string | null;
   importBusy: boolean;
   recordWithBacking: boolean;
+  tempo: number;
+  loopEnabled: boolean;
+  loopStart: number;
+  loopEnd: number | null;
   onPlay: () => void;
   onPause: () => void;
   onStop: () => void;
@@ -62,6 +74,10 @@ export function Transport({
   onAddTrack: () => void;
   onToggleBacking: () => void;
   onSeek: (sec: number) => void;
+  onSetTempo: (bpm: number) => void;
+  onToggleLoop: () => void;
+  onSetLoopStart: (s: number) => void;
+  onSetLoopEnd: (s: number | null) => void;
 }) {
   const scrubRef = useRef<HTMLDivElement>(null);
   const pct = duration > 0 ? Math.min(100, (playhead / duration) * 100) : 0;
@@ -194,6 +210,32 @@ export function Transport({
             <span className="text-[9px] uppercase tracking-wider text-[#5f6779]">Out</span>
             <MasterMeter />
           </div>
+          <div className="hidden md:flex items-center gap-1.5 mr-1">
+            <label className="flex items-center gap-1 text-[10px] text-[#6f778b]">
+              BPM
+              <input
+                type="number"
+                min={40}
+                max={240}
+                step={1}
+                value={tempo}
+                onChange={(e) => onSetTempo(parseFloat(e.target.value) || 120)}
+                className="!w-12 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
+              />
+            </label>
+            <button
+              onClick={onToggleLoop}
+              className={`h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border transition ${
+                loopEnabled
+                  ? "bg-[#f59e0b]/15 border-[#f59e0b]/40 text-[#fbbf24]"
+                  : "bg-white/[0.03] border-white/10 text-[#6f778b]"
+              }`}
+              title="Loop a region"
+            >
+              🔁
+              <span className="hidden lg:inline">Loop</span>
+            </button>
+          </div>
           <button
             onClick={onImport}
             disabled={importBusy}
@@ -214,6 +256,40 @@ export function Transport({
         </div>
       </div>
 
+      {loopEnabled && (
+        <div className="flex items-center gap-2 px-4 pb-2 text-[10px] text-[#8a90a2]">
+          <span className="text-[#fbbf24]">Loop</span>
+          <label className="flex items-center gap-1">
+            start
+            <input
+              type="number"
+              step={0.01}
+              min={0}
+              value={(loopStart ?? 0).toFixed(2)}
+              onChange={(e) => onSetLoopStart(parseFloat(e.target.value) || 0)}
+              className="!w-16 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            end
+            <input
+              type="number"
+              step={0.01}
+              min={0}
+              value={loopEnd != null ? loopEnd.toFixed(2) : ""}
+              placeholder="auto"
+              onChange={(e) => {
+                const v = e.target.value;
+                onSetLoopEnd(v === "" ? null : parseFloat(v) || null);
+              }}
+              className="!w-16 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
+            />
+          </label>
+          <span className="text-[#5f6779]">
+            (leave end empty → longest track)
+          </span>
+        </div>
+      )}
       {isRecording && (
         <div className="flex items-center gap-2 px-4 pb-2">
           <div className="h-1 flex-1 rounded-full bg-white/10 overflow-hidden">

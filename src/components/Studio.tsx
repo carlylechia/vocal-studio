@@ -153,6 +153,7 @@ export default function Studio() {
           pan: 0,
           mute: false,
           solo: false,
+          loop: false,
           eqLow: 0,
           eqMid: 0,
           eqHigh: 0,
@@ -273,10 +274,24 @@ export default function Studio() {
   const trackAudibleEnd = useCallback((t: Track) => (t.start ?? 0) + (t.trimEnd ?? t.buffer!.duration), []);
   const clipLength = useCallback((t: Track) => (t.buffer ? Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0)) : 0), []);
 
-  const projectDuration = useCallback(() => {
-    const d = Math.max(0, ...tracksRef.current.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)));
-    return Number.isFinite(d) ? d : 0;
-  }, []);
+  const loopEnabled = master.loopEnabled ?? false;
+  const loopStart = master.loopStart ?? 0;
+  const loopEnd = master.loopEnd ?? null;
+  const tempo = master.tempo ?? 120;
+
+  const effectiveEnd = useCallback(() => {
+    const nonLoop = tracksRef.current.filter((t) => !t.loop);
+    const maxNonLoop = nonLoop.length
+      ? Math.max(0, ...nonLoop.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)))
+      : 0;
+    if (loopEnabled && loopEnd != null) return Math.max(loopStart + 0.01, loopEnd);
+    if (maxNonLoop > 0) return maxNonLoop;
+    // all tracks loop: fall back to longest audible end or 30s
+    const maxAll = Math.max(0, ...tracksRef.current.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)));
+    return maxAll > 0 ? maxAll : 30;
+  }, [loopEnabled, loopStart, loopEnd]);
+
+  const projectDuration = useCallback(() => effectiveEnd(), [effectiveEnd]);
 
   const currentPos = useCallback(() => {
     const eng = engineRef.current;
@@ -318,7 +333,12 @@ export default function Studio() {
       playheadRef.current = pos;
       setPlayhead(pos);
       runSidechain();
-      if (pos >= projectDuration() + 0.05) {
+      const end = projectDuration();
+      if (pos >= end - 0.02) {
+        if (loopEnabled && end > loopStart) {
+          startFrom(loopStart);
+          return;
+        }
         engineRef.current?.stopAllSources();
         isPlayingRef.current = false;
         setIsPlaying(false);
@@ -482,6 +502,7 @@ export default function Studio() {
       pan: 0,
       mute: false,
       solo: false,
+      loop: false,
       eqLow: 0,
       eqMid: 0,
       eqHigh: 0,
@@ -601,6 +622,7 @@ export default function Studio() {
       offset: t.offset ?? 0,
       trimEnd: t.trimEnd ?? null,
       start: t.start ?? 0,
+      loop: t.loop ?? false,
       color: COLORS[(tracksRef.current.length + 1) % COLORS.length],
     };
     const next = [...tracksRef.current, copy];
@@ -674,6 +696,7 @@ export default function Studio() {
         pan: 0,
         mute: false,
         solo: false,
+        loop: false,
         eqLow: 0,
         eqMid: 0,
         eqHigh: 0,
@@ -949,6 +972,7 @@ export default function Studio() {
         pan: 0,
         mute: false,
         solo: false,
+        loop: false,
         eqLow: 0,
         eqMid: 0,
         eqHigh: 0,
@@ -1180,6 +1204,10 @@ export default function Studio() {
         recordTargetName={recordTargetName}
         importBusy={importBusy}
         recordWithBacking={recordWithBacking}
+        tempo={tempo}
+        loopEnabled={loopEnabled}
+        loopStart={loopStart}
+        loopEnd={loopEnd}
         onPlay={play}
         onPause={pause}
         onStop={stop}
@@ -1194,6 +1222,10 @@ export default function Studio() {
         onAddTrack={() => addTrack("vocal")}
         onToggleBacking={() => setRecordWithBacking((v) => !v)}
         onSeek={seek}
+        onSetTempo={(bpm) => setMaster((m) => ({ ...m, tempo: bpm }))}
+        onToggleLoop={() => setMaster((m) => ({ ...m, loopEnabled: !(m.loopEnabled ?? false) }))}
+        onSetLoopStart={(s) => setMaster((m) => ({ ...m, loopStart: s }))}
+        onSetLoopEnd={(s) => setMaster((m) => ({ ...m, loopEnd: s }))}
       />
 
       <input
@@ -1276,7 +1308,16 @@ export default function Studio() {
         <main className="flex-1 min-w-0 overflow-y-auto scrollbar">
           <div className="max-w-5xl mx-auto px-3 md:px-5 py-3 md:py-4 pb-28">
             {tab === "timeline" && (
-              <Timeline tracks={tracks} playhead={playhead} isPlaying={isPlaying} onUpdate={updateTrack} onSeek={seek} />
+              <Timeline
+                tracks={tracks}
+                playhead={playhead}
+                isPlaying={isPlaying}
+                tempo={tempo}
+                markers={master.markers ?? []}
+                onUpdate={updateTrack}
+                onSeek={seek}
+                onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
+              />
             )}
             {tab === "vocal" && (
               <VocalChain tracks={tracks} selectedId={selectedId} onSelectTrack={setSelectedId} onUpdate={updateTrack} onToast={notify} />
@@ -1327,6 +1368,13 @@ export default function Studio() {
                   onMakeInstrumental={makeInstrumental}
                   onDenoise={denoiseTrack}
                   onVoiceChain={(id) => { setSelectedId(id); setTab("vocal"); }}
+                  onToggleLoop={(id) => updateTrack(id, { loop: !tracks.find((t) => t.id === id)?.loop })}
+                  onLoopSelection={(id, s, e) => {
+                    const t = tracks.find((x) => x.id === id);
+                    const base = t?.start ?? 0;
+                    setMaster((m) => ({ ...m, loopEnabled: true, loopStart: base + s, loopEnd: base + e }));
+                    notify("Loop set from selection");
+                  }}
                   onEditSelection={editSelection}
                   onSeek={seek}
                   onToggleTrackPlay={toggleTrackPlay}
@@ -1489,6 +1537,11 @@ export default function Studio() {
           onOpenFX={() => {
             setDetailTrackId(null);
             setTab("mixer");
+          }}
+          onVoiceChain={() => {
+            setDetailTrackId(null);
+            setSelectedId(detailTrackId);
+            setTab("vocal");
           }}
           onToast={notify}
         />

@@ -12,6 +12,8 @@ export type Track = {
   trimEnd: number | null;
   /** timeline position (seconds) where buffer[0] plays in the project */
   start: number;
+  /** loop this track's audible region independently */
+  loop?: boolean;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1
@@ -51,6 +53,12 @@ export type MasterSettings = {
   limiterThreshold: number; // dB
   outputGain: number; // dB
   targetLufs: number;
+  // transport / timing (optional, persisted with project)
+  tempo?: number; // BPM
+  markers?: { name: string; time: number }[];
+  loopEnabled?: boolean;
+  loopStart?: number;
+  loopEnd?: number | null;
 };
 
 export const DEFAULT_MASTER: MasterSettings = {
@@ -66,6 +74,10 @@ export const DEFAULT_MASTER: MasterSettings = {
   limiterThreshold: -1,
   outputGain: 0,
   targetLufs: -14,
+  tempo: 120,
+  loopEnabled: false,
+  loopStart: 0,
+  loopEnd: null,
 };
 
 export class AudioEngine {
@@ -264,6 +276,11 @@ export class AudioEngine {
     src.buffer = track.buffer;
     src.connect(entry.eq[0]);
     const safeOffset = Math.max(0, Math.min(offset, Math.max(0, track.buffer.duration - 0.005)));
+    if (track.loop) {
+      src.loop = true;
+      src.loopStart = Math.max(0, track.offset ?? 0);
+      src.loopEnd = Math.max(src.loopStart + 0.01, track.trimEnd ?? track.buffer.duration);
+    }
     if (duration && duration > 0) src.start(when, safeOffset, duration);
     else src.start(when, safeOffset);
     this.sources.set(track.id, src);

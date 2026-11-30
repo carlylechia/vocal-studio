@@ -16,20 +16,27 @@ export function Timeline({
   tracks,
   playhead,
   isPlaying,
+  tempo,
+  markers,
   onUpdate,
   onSeek,
+  onMarkersChange,
 }: {
   tracks: Track[];
   playhead: number;
   isPlaying: boolean;
+  tempo: number;
+  markers: { name: string; time: number }[];
   onUpdate: (id: string, patch: Partial<Track>) => void;
   onSeek: (sec: number) => void;
+  onMarkersChange: (m: { name: string; time: number }[]) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
+  const beat = 60 / (tempo || 120);
   const width = 120 + Math.max(720, Math.ceil((maxEnd + 2) * PX));
 
   const nudge = (id: string, ms: number) => {
@@ -93,7 +100,29 @@ export function Timeline({
         >
           <div style={{ width, position: "relative" }}>
             {/* ruler */}
-            <div className="sticky top-0 z-20 h-6 bg-[#0a0c11]/95 border-b border-white/5" style={{ width }}>
+            <div
+              className="sticky top-0 z-20 h-6 bg-[#0a0c11]/95 border-b border-white/5 cursor-crosshair"
+              style={{ width }}
+              onDoubleClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = e.clientX - rect.left - 120;
+                const t = Math.max(0, x / PX);
+                const name = window.prompt("Marker name:", "Cue");
+                if (name) onMarkersChange([...markers, { name, time: Math.round(t * 100) / 100 }]);
+              }}
+              title="Double-click to add a marker"
+            >
+              {/* beat grid */}
+              {Array.from({ length: Math.ceil((maxEnd + 2) / beat) + 1 }).map((_, i) => {
+                const t = i * beat;
+                return (
+                  <div
+                    key={`b${i}`}
+                    className="absolute top-0 h-full w-px bg-white/[0.06]"
+                    style={{ left: 120 + t * PX }}
+                  />
+                );
+              })}
               {ticks.map((s) => (
                 <div
                   key={s}
@@ -104,6 +133,26 @@ export function Timeline({
                   {s % 5 === 0 && (
                     <span className="absolute top-2 left-1 text-[9px] text-[#7f879b] tabular">{s}s</span>
                   )}
+                </div>
+              ))}
+              {/* markers */}
+              {markers.map((m, i) => (
+                <div
+                  key={i}
+                  className="absolute top-0 h-full cursor-pointer group"
+                  style={{ left: 120 + m.time * PX }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.confirm(`Delete marker "${m.name}"?`)) {
+                      onMarkersChange(markers.filter((_, j) => j !== i));
+                    }
+                  }}
+                  title={`${m.name} — click to delete`}
+                >
+                  <div className="w-px h-full bg-[#f59e0b]" />
+                  <span className="absolute top-0 left-1 text-[9px] text-[#fbbf24] whitespace-nowrap bg-[#0a0c11]/80 px-1 rounded">
+                    {m.name}
+                  </span>
                 </div>
               ))}
             </div>

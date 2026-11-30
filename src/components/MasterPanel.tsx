@@ -17,7 +17,7 @@ export function MasterPanel({
       <div className="flex justify-between text-sm mb-1">
         <span>{label}</span>
         <span className="text-[#8a90a2]">
-          {master[key].toFixed(2)}
+          {Number(master[key]).toFixed(2)}
           {unit}
         </span>
       </div>
@@ -26,7 +26,7 @@ export function MasterPanel({
         min={min}
         max={max}
         step={step}
-        value={master[key]}
+        value={Number(master[key])}
         onChange={(e) => set(key, parseFloat(e.target.value))}
         className="w-full"
       />

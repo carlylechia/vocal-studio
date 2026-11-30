@@ -124,6 +124,39 @@ export function VocalChain({
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
   const [previewing, setPreviewing] = useState(false);
+  const [savedPresets, setSavedPresets] = useState<{ name: string; settings: Settings }[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      return JSON.parse(localStorage.getItem("vocal-studio:vc-presets") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [presetName, setPresetName] = useState("");
+
+  const persistPresets = (list: { name: string; settings: Settings }[]) => {
+    setSavedPresets(list);
+    try {
+      localStorage.setItem("vocal-studio:vc-presets", JSON.stringify(list));
+    } catch {}
+  };
+
+  const savePreset = () => {
+    const name = presetName.trim() || `Preset ${savedPresets.length + 1}`;
+    const list = [...savedPresets.filter((p) => p.name !== name), { name, settings: { ...settings } }];
+    persistPresets(list);
+    setPresetName("");
+    onToast?.(`Saved vocal preset "${name}".`);
+  };
+
+  const loadPreset = (p: { name: string; settings: Settings }) => {
+    setSettings({ ...DEFAULT, ...p.settings });
+    setPreset("None");
+  };
+
+  const deletePreset = (name: string) => {
+    persistPresets(savedPresets.filter((p) => p.name !== name));
+  };
   const previewRef = useRef<{ ctx: AudioContext; src: AudioBufferSourceNode } | null>(null);
 
   const selectedTrack = tracks.find((t) => t.id === selectedId) ?? tracks[0] ?? null;
@@ -303,6 +336,44 @@ export function VocalChain({
             </button>
           ))}
         </div>
+      </div>
+      <div className="panel-flat p-3">
+        <div className="text-[10px] uppercase tracking-[0.14em] text-[#7f879b] mb-2">My presets (saved)</div>
+        <div className="flex flex-wrap gap-2 mb-2">
+          <input
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            placeholder="Preset name"
+            className="!py-1.5 !px-2 !text-[11px] flex-1 min-w-[120px]"
+          />
+          <button onClick={savePreset} className="btn btn-sm btn-primary">
+            Save current
+          </button>
+        </div>
+        {savedPresets.length === 0 ? (
+          <div className="text-[10px] text-[#5f6779]">No saved presets yet. Dial a chain, then save it.</div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {savedPresets.map((p) => (
+              <div key={p.name} className="flex items-center gap-1 bg-white/[0.04] border border-white/10 rounded-lg pl-2.5 pr-1 py-1">
+                <button
+                  onClick={() => loadPreset(p)}
+                  className="text-[11px] text-[#c8cee0] hover:text-white"
+                  title="Load preset"
+                >
+                  {p.name}
+                </button>
+                <button
+                  onClick={() => deletePreset(p.name)}
+                  className="icon-btn !w-5 !h-5 !text-[#8a90a2] hover:!text-[#ff8fa3]"
+                  title="Delete preset"
+                >
+                  <IconX size={10} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
