@@ -1,0 +1,223 @@
+"use client";
+import { useRef, useState } from "react";
+import type { Track } from "@/lib/audio/engine";
+import { IconPlay, IconPause } from "./icons";
+
+const PX = 60; // pixels per second
+
+function fmtMs(s: number) {
+  const ms = Math.round(s * 1000);
+  const sign = ms < 0 ? "-" : "";
+  const a = Math.abs(ms);
+  return `${sign}${Math.floor(a / 1000)}.${String(a % 1000).padStart(3, "0")}s`;
+}
+
+export function Timeline({
+  tracks,
+  playhead,
+  isPlaying,
+  onUpdate,
+  onSeek,
+}: {
+  tracks: Track[];
+  playhead: number;
+  isPlaying: boolean;
+  onUpdate: (id: string, patch: Partial<Track>) => void;
+  onSeek: (sec: number) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+
+  const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
+  const width = 120 + Math.max(720, Math.ceil((maxEnd + 2) * PX));
+
+  const nudge = (id: string, ms: number) => {
+    const t = tracks.find((x) => x.id === id);
+    if (!t) return;
+    onUpdate(id, { start: Math.max(0, (t.start ?? 0) + ms / 1000) });
+  };
+
+  const onPointerDownClip = (e: React.PointerEvent, t: Track) => {
+    e.stopPropagation();
+    try {
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+    } catch {}
+    dragRef.current = { id: t.id, baseStart: t.start ?? 0, pointerStartX: e.clientX };
+    setDraggingId(t.id);
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.pointerStartX;
+    const dt = dx / PX;
+    const raw = d.baseStart + dt;
+    const snapped = Math.max(0, Math.round(raw * 100) / 100);
+    onUpdate(d.id, { start: snapped });
+  };
+
+  const onPointerUp = () => {
+    dragRef.current = null;
+    setDraggingId(null);
+  };
+
+  const ticks: number[] = [];
+  for (let s = 0; s <= maxEnd + 1; s += 1) ticks.push(s);
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h2 className="text-base font-semibold tracking-tight">Timeline</h2>
+        <p className="text-[11px] text-[#7f879b]">
+          Drag each clip left/right to position it in the song. Use the nudge buttons (or type a value) to compensate for latency in ms. Cutting/trimming keeps the clip where you put it.
+        </p>
+      </div>
+
+      <div className="panel overflow-hidden">
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 text-[10px] text-[#7f879b]">
+          <span>Zoom</span>
+          <span className="tabular">{PX} px/s</span>
+          <span className="ml-auto">
+            Playhead: <span className="text-[#c8cee0] tabular">{fmtMs(playhead)}</span>
+          </span>
+        </div>
+
+        <div
+          ref={scrollRef}
+          className="overflow-x-auto scrollbar"
+          style={{ maxHeight: 420 }}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+        >
+          <div style={{ width, position: "relative" }}>
+            {/* ruler */}
+            <div className="sticky top-0 z-20 h-6 bg-[#0a0c11]/95 border-b border-white/5" style={{ width }}>
+              {ticks.map((s) => (
+                <div
+                  key={s}
+                  className="absolute top-0 h-full"
+                  style={{ left: 120 + s * PX }}
+                >
+                  <div className="absolute top-0 left-0 h-2 w-px bg-white/25" />
+                  {s % 5 === 0 && (
+                    <span className="absolute top-2 left-1 text-[9px] text-[#7f879b] tabular">{s}s</span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {tracks.length === 0 && (
+              <div className="py-10 text-center text-[#8a90a2] text-sm">No tracks yet.</div>
+            )}
+
+            {tracks.map((t, i) => {
+              const start = t.start ?? 0;
+              const off = t.offset ?? 0;
+              const end = t.trimEnd ?? t.buffer?.duration ?? 0;
+              const len = Math.max(0.05, end - off);
+              const left = start * PX;
+              const w = len * PX;
+              const isDragging = draggingId === t.id;
+              return (
+                <div
+                  key={t.id}
+                  className="relative h-12 border-b border-white/5"
+                  style={{ width }}
+                >
+                  {/* track label column */}
+                  <div className="sticky left-0 top-0 h-full w-[120px] bg-[#0a0c11]/80 border-r border-white/5 flex items-center gap-1.5 px-2 z-10">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: t.color }} />
+                    <span className="text-[11px] font-medium truncate flex-1" title={t.name}>
+                      {t.name}
+                    </span>
+                  </div>
+
+                  {/* clip */}
+                  {t.buffer && (
+                    <div
+                      onPointerDown={(e) => onPointerDownClip(e, t)}
+                      onPointerMove={onPointerMove}
+                      onPointerUp={onPointerUp}
+                      className={`absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
+                        isDragging ? "border-white/70 shadow-lg" : "border-white/15"
+                      }`}
+                      style={{
+                        left: 120 + left,
+                        width: Math.max(6, w),
+                        background: `linear-gradient(180deg, ${t.color}cc, ${t.color}77)`,
+                        boxShadow: isDragging ? `0 0 0 2px ${t.color}66` : "none",
+                      }}
+                      title="Drag to reposition"
+                    >
+                      <div className="px-2 text-[10px] font-semibold text-white/95 truncate leading-9">
+                        {t.name}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* nudge controls */}
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 z-10">
+                    <button
+                      onClick={() => nudge(t.id, -100)}
+                      className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#8a90a2] hover:text-white"
+                      title="Shift back 100 ms"
+                    >
+                      «
+                    </button>
+                    <button
+                      onClick={() => nudge(t.id, -10)}
+                      className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#8a90a2] hover:text-white"
+                      title="Shift back 10 ms"
+                    >
+                      ‹
+                    </button>
+                    <input
+                      type="number"
+                      step={10}
+                      value={Math.round(start * 1000)}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v)) onUpdate(t.id, { start: Math.max(0, v / 1000) });
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="!w-16 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
+                      title="Start position in ms"
+                    />
+                    <button
+                      onClick={() => nudge(t.id, 10)}
+                      className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#8a90a2] hover:text-white"
+                      title="Shift forward 10 ms"
+                    >
+                      ›
+                    </button>
+                    <button
+                      onClick={() => nudge(t.id, 100)}
+                      className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px] text-[#8a90a2] hover:text-white"
+                      title="Shift forward 100 ms"
+                    >
+                      »
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* playhead */}
+            <div
+              className="absolute top-0 bottom-0 w-px bg-white/90 z-30 pointer-events-none"
+              style={{ left: 120 + playhead * PX }}
+            >
+              <div className="absolute -top-1 -left-1.5 w-3 h-3 rounded-full bg-white" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="text-[10px] text-[#6f778b] leading-relaxed">
+        Drag a clip to move it. Nudge buttons shift by 10 / 100 ms for latency compensation. Position is saved with the project.
+      </div>
+    </div>
+  );
+}

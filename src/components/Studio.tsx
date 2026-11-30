@@ -9,6 +9,7 @@ import { renderDrums } from "@/lib/audio/drums";
 import { loadKeys, chatComplete, hasKey } from "@/lib/ai/keys";
 import { encodeMp3 } from "@/lib/export/mp3";
 import { TrackList } from "./TrackList";
+import { Timeline } from "./Timeline";
 import { TrackDetail } from "./TrackDetail";
 import { Transport } from "./Transport";
 import { Mixer } from "./Mixer";
@@ -20,7 +21,7 @@ import { BeatboxToDrums } from "./BeatboxToDrums";
 import { PianoRoll } from "./PianoRoll";
 import { SpectrumAnalyzer } from "./SpectrumAnalyzer";
 import { trimBuffer, cutRegion, silenceRegion, denoiseBuffer, normalizeBuffer, fadeBuffer, makeInstrumentalBuffer, bufferPeakDb } from "@/lib/audio/edit";
-import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic } from "./icons";
+import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
@@ -69,7 +70,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "timeline" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -133,7 +134,7 @@ export default function Studio() {
         setTracks((prev) =>
           prev.map((t) => {
             if (t.id !== target) return t;
-            const next = { ...t, buffer: buf, kind: "vocal" as const, offset: 0, trimEnd: null };
+            const next = { ...t, buffer: buf, kind: "vocal" as const, offset: 0, trimEnd: null, start: 0 };
             if (!t.buffer) eng.createTrackGraph(next);
             eng.updateTrack(next);
             return next;
@@ -168,6 +169,7 @@ export default function Studio() {
           sidechainTrigger: "mix",
           offset: 0,
           trimEnd: null,
+          start: 0,
           recordedAt: Date.now(),
           color: COLORS[prev.length % COLORS.length],
         };
@@ -227,7 +229,7 @@ export default function Studio() {
       if (t.mute || t.playing === false || (anySolo && !t.solo)) return;
       const len = Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0));
       if (len <= 0.01) return;
-      const src = eng.playTrack(t, when, t.offset ?? 0, len);
+      const src = eng.playTrack(t, when + (t.start ?? 0) + (t.offset ?? 0), t.offset ?? 0, len);
       if (src) backingSourcesRef.current.push(src);
     });
   }, []);
@@ -266,11 +268,12 @@ export default function Studio() {
     recorderRef.current?.stop();
   }, []);
 
-  const clipLength = (t: Track) =>
-    t.buffer ? Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0)) : 0;
+  const trackAudibleStart = useCallback((t: Track) => (t.start ?? 0) + (t.offset ?? 0), []);
+  const trackAudibleEnd = useCallback((t: Track) => (t.start ?? 0) + (t.trimEnd ?? t.buffer!.duration), []);
+  const clipLength = useCallback((t: Track) => (t.buffer ? Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0)) : 0), []);
 
   const projectDuration = useCallback(() => {
-    const d = Math.max(0, ...tracksRef.current.map(clipLength));
+    const d = Math.max(0, ...tracksRef.current.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)));
     return Number.isFinite(d) ? d : 0;
   }, []);
 
@@ -340,10 +343,15 @@ export default function Studio() {
         if (!t.buffer) return;
         const audible = t.playing !== false && !t.mute && (!anySolo || t.solo);
         if (!audible) return;
-        const clipStart = t.offset ?? 0;
-        const len = clipLength(t);
-        if (len <= 0.01 || pos >= len) return;
-        eng.playTrack(t, when, clipStart + pos, len - pos);
+        const aStart = trackAudibleStart(t);
+        const aEnd = trackAudibleEnd(t);
+        if (pos >= aEnd) return;
+        const off = t.offset ?? 0;
+        const remaining = aEnd - Math.max(pos, aStart);
+        if (remaining <= 0.01) return;
+        const bufferOffset = off + Math.max(0, pos - aStart);
+        const scheduleAt = when + Math.max(0, aStart - pos);
+        eng.playTrack(t, scheduleAt, bufferOffset, remaining);
       });
       isPlayingRef.current = true;
       setIsPlaying(true);
@@ -490,6 +498,7 @@ export default function Studio() {
       sidechainTrigger: "mix",
       offset: 0,
       trimEnd: null,
+      start: 0,
       recordedAt: Date.now(),
       color: COLORS[tracks.length % COLORS.length],
     };
@@ -590,6 +599,7 @@ export default function Studio() {
       name: t.name + " copy",
       offset: t.offset ?? 0,
       trimEnd: t.trimEnd ?? null,
+      start: t.start ?? 0,
       color: COLORS[(tracksRef.current.length + 1) % COLORS.length],
     };
     const next = [...tracksRef.current, copy];
@@ -680,6 +690,7 @@ export default function Studio() {
         sidechainTrigger: "mix",
         offset: 0,
         trimEnd: null,
+        start: 0,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -954,6 +965,7 @@ export default function Studio() {
         sidechainTrigger: "mix",
         offset: 0,
         trimEnd: null,
+        start: 0,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -1011,6 +1023,7 @@ export default function Studio() {
       group: "Studio",
       items: [
         { key: "tracks", label: "Tracks", icon: <IconGrid size={15} /> },
+        { key: "timeline", label: "Timeline", icon: <IconTrim size={15} /> },
         { key: "mixer", label: "Mixer", icon: <IconSliders size={15} /> },
         { key: "master", label: "Master", icon: <IconSparkles size={15} /> },
         { key: "export", label: "Export", icon: <IconDownload size={15} /> },
@@ -1260,6 +1273,9 @@ export default function Studio() {
 
         <main className="flex-1 min-w-0 overflow-y-auto scrollbar">
           <div className="max-w-5xl mx-auto px-3 md:px-5 py-3 md:py-4 pb-28">
+            {tab === "timeline" && (
+              <Timeline tracks={tracks} playhead={playhead} isPlaying={isPlaying} onUpdate={updateTrack} onSeek={seek} />
+            )}
             {tab === "tracks" && (
               <>
                 <div className="flex items-end justify-between mb-3">

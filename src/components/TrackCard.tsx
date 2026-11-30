@@ -332,8 +332,8 @@ export function TrackCard({
               <span className="text-[10px] text-[#8a90a2] mr-1 tabular">
                 {(selection.end - selection.start).toFixed(2)}s
               </span>
-              <button className="btn btn-sm" onClick={() => applySelection("cut")}>Cut out</button>
-              <button className="btn btn-sm" onClick={() => applySelection("silence")}>Silence</button>
+              <button className="btn btn-sm" onClick={() => applySelection("cut")}>Ripple delete</button>
+              <button className="btn btn-sm" onClick={() => applySelection("silence")}>Cut (leave gap)</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeIn")}>Fade in</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeOut")}>Fade out</button>
               <button className="btn btn-sm" onClick={() => applySelection("denoise")}>Denoise</button>
@@ -419,6 +419,48 @@ export function TrackCard({
 
             <div className="hidden xl:block">
               <LevelMeter trackId={track.id} />
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()} title="Clip position on the timeline">
+              <button
+                onClick={() => onUpdate({ start: Math.max(0, (track.start ?? 0) - 0.1) })}
+                className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
+                title="Shift back 100 ms"
+              >
+                «
+              </button>
+              <button
+                onClick={() => onUpdate({ start: Math.max(0, (track.start ?? 0) - 0.01) })}
+                className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
+                title="Shift back 10 ms"
+              >
+                ‹
+              </button>
+              <input
+                type="number"
+                step={10}
+                value={Math.round((track.start ?? 0) * 1000)}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (Number.isFinite(v)) onUpdate({ start: Math.max(0, v / 1000) });
+                }}
+                className="!w-14 !py-0.5 !px-1 !text-[9px] !rounded-md text-center tabular bg-white/5 border-white/10"
+                aria-label="Clip position in ms"
+              />
+              <button
+                onClick={() => onUpdate({ start: (track.start ?? 0) + 0.01 })}
+                className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
+                title="Shift forward 10 ms"
+              >
+                ›
+              </button>
+              <button
+                onClick={() => onUpdate({ start: (track.start ?? 0) + 0.1 })}
+                className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
+                title="Shift forward 100 ms"
+              >
+                »
+              </button>
             </div>
           </div>
         </div>

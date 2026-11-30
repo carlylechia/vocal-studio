@@ -10,6 +10,8 @@ export type Track = {
   offset: number;
   /** absolute end (seconds) of the clip inside the buffer, null = full length */
   trimEnd: number | null;
+  /** timeline position (seconds) where buffer[0] plays in the project */
+  start: number;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1

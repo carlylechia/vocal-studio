@@ -10,8 +10,9 @@ export async function renderMix(
   master: MasterSettings = DEFAULT_MASTER,
   sampleRate = 48000
 ): Promise<AudioBuffer> {
+  const clipStart = (t: MixTrack) => t.start ?? 0;
   const clipLen = (t: MixTrack) => Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0));
-  const duration = Math.max(...tracks.map((t) => clipLen(t)), 0.1);
+  const duration = Math.max(...tracks.map((t) => clipStart(t) + clipLen(t)), 0.1);
   const offline = new OfflineAudioContext(2, Math.ceil(duration * sampleRate), sampleRate);
 
   // master chain
@@ -138,7 +139,7 @@ export async function renderMix(
     sat.connect(delay); delayGain.connect(wetSum);
     wetSum.connect(pan); pan.connect(g); g.connect(inputGain);
     src.connect(l);
-    src.start(0, t.offset ?? 0, clipLen(t));
+    src.start(clipStart(t) + (t.offset ?? 0), t.offset ?? 0, clipLen(t));
   }
 
   return offline.startRendering();

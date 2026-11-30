@@ -221,9 +221,9 @@ export function TrackDetail({
                       {(selected.end - selected.start).toFixed(2)}s
                     </span>
                     <button className="btn btn-sm" onClick={() => edit("cut")}>
-                      <IconScissors size={11} /> Cut out
+                      <IconScissors size={11} /> Ripple delete
                     </button>
-                    <button className="btn btn-sm" onClick={() => edit("silence")}>Silence</button>
+                    <button className="btn btn-sm" onClick={() => edit("silence")}>Cut (leave gap)</button>
                     <button className="btn btn-sm" onClick={() => edit("fadeIn")}>Fade in</button>
                     <button className="btn btn-sm" onClick={() => edit("fadeOut")}>Fade out</button>
                     <button className="btn btn-sm" onClick={() => edit("denoise")}>
