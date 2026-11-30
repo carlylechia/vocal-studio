@@ -1,11 +1,17 @@
 "use client";
 import { useState } from "react";
-import { Track } from "@/lib/audio/engine";
-import { Waveform } from "./Waveform";
+import type { Track } from "@/lib/audio/engine";
+import { TrackCard } from "./TrackCard";
+import { IconMic, IconUpload, IconPlus, IconHeadphones } from "./icons";
 
 export function TrackList({
   tracks,
   selectedId,
+  playhead,
+  isPlaying,
+  recordingTargetId,
+  busyTrackId,
+  busyLabel,
   onSelect,
   onRemove,
   onRename,
@@ -14,9 +20,26 @@ export function TrackList({
   onRecordInto,
   onUploadInto,
   onOpenDetail,
+  onOpenFX,
+  onDuplicate,
+  onExportStem,
+  onMakeInstrumental,
+  onDenoise,
+  onEditSelection,
+  onSeek,
+  onToggleTrackPlay,
+  onDropFilesInto,
+  onAddTrack,
+  onRecord,
+  onImport,
 }: {
   tracks: Track[];
   selectedId: string | null;
+  playhead: number;
+  isPlaying: boolean;
+  recordingTargetId: string | null;
+  busyTrackId?: string | null;
+  busyLabel?: string | null;
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
   onRename: (id: string, name: string) => void;
@@ -25,129 +48,100 @@ export function TrackList({
   onRecordInto: (id: string) => void;
   onUploadInto: (id: string) => void;
   onOpenDetail: (id: string) => void;
+  onOpenFX: (id: string) => void;
+  onDuplicate: (id: string) => void;
+  onExportStem: (id: string) => void;
+  onMakeInstrumental: (id: string) => void;
+  onDenoise: (id: string) => void;
+  onEditSelection: (id: string, action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => void;
+  onSeek: (sec: number) => void;
+  onToggleTrackPlay: (id: string) => void;
+  onDropFilesInto: (id: string, files: File[]) => void;
+  onAddTrack: () => void;
+  onRecord: () => void;
+  onImport: () => void;
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [overIdx, setOverIdx] = useState<number | null>(null);
 
   if (tracks.length === 0) {
     return (
-      <div className="text-center py-20 text-[#8a90a2]">
-        <div className="text-5xl mb-4">🎙️</div>
-        <div className="text-lg font-medium text-white mb-2">No tracks yet</div>
-        <div>Press Record, Import an instrumental, or + Track. Drag & drop audio/video files here.</div>
+      <div className="max-w-2xl mx-auto mt-10 md:mt-20 text-center panel p-8 md:p-12">
+        <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-[#7c5cff]/30 to-[#2dd4bf]/20 border border-white/10 flex items-center justify-center mb-5">
+          <IconHeadphones size={30} className="text-[#b9a6ff]" />
+        </div>
+        <h2 className="text-xl font-semibold mb-2">Your studio is empty</h2>
+        <p className="text-sm text-[#8a90a2] max-w-md mx-auto mb-6">
+          Start with an instrumental, or record straight from your mic. Drop an audio or video file anywhere on this page.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button className="btn btn-danger" onClick={onRecord}>
+            <IconMic size={15} /> Record
+          </button>
+          <button className="btn btn-primary" onClick={onImport}>
+            <IconUpload size={15} /> Import instrumental
+          </button>
+          <button className="btn" onClick={onAddTrack}>
+            <IconPlus size={15} /> Add empty track
+          </button>
+        </div>
       </div>
     );
   }
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       {tracks.map((t, idx) => (
-        <div
+        <TrackCard
           key={t.id}
-          draggable
+          track={t}
+          index={idx}
+          selected={selectedId === t.id}
+          isPlaying={isPlaying}
+          playhead={playhead}
+          recordingTarget={recordingTargetId === t.id}
+          busy={busyTrackId === t.id ? busyLabel ?? "Processing…" : null}
+          dragging={dragIdx === idx}
+          dropTarget={overIdx === idx && dragIdx !== null && dragIdx !== idx}
+          onSelect={() => onSelect(t.id)}
+          onUpdate={(patch) => onUpdate(t.id, patch)}
+          onRemove={() => onRemove(t.id)}
+          onDuplicate={() => onDuplicate(t.id)}
+          onRecord={() => onRecordInto(t.id)}
+          onUpload={() => onUploadInto(t.id)}
+          onOpenDetail={() => onOpenDetail(t.id)}
+          onOpenFX={() => onOpenFX(t.id)}
+          onExportStem={() => onExportStem(t.id)}
+          onMakeInstrumental={() => onMakeInstrumental(t.id)}
+          onDenoise={() => onDenoise(t.id)}
+          onEditSelection={(action, start, end) => onEditSelection(t.id, action, start, end)}
+          onSeek={onSeek}
+          onTogglePlay={() => onToggleTrackPlay(t.id)}
           onDragStart={() => setDragIdx(idx)}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={() => {
+          onDragOverCard={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (overIdx !== idx) setOverIdx(idx);
+          }}
+          onDropCard={() => {
             if (dragIdx !== null && dragIdx !== idx) onReorder(dragIdx, idx);
             setDragIdx(null);
+            setOverIdx(null);
           }}
-          onDragEnd={() => setDragIdx(null)}
-          onClick={() => onSelect(t.id)}
-          onDoubleClick={() => onOpenDetail(t.id)}
-          className={`p-3 rounded-lg border cursor-move ${
-            selectedId === t.id ? "border-[#7c5cff]/60 bg-[#7c5cff]/5" : "border-white/5 bg-[#141821]"
-          } ${dragIdx === idx ? "opacity-50" : ""}`}
-        >
-          <div className="flex items-center gap-3 mb-2">
-            <span className="text-[#8a90a2]">⋮⋮</span>
-            <span className="w-3 h-3 rounded-full" style={{ background: t.color }} />
-            <input
-              value={t.name}
-              onChange={(e) => onRename(t.id, e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-transparent text-sm font-medium flex-1 outline-none"
-            />
-            {t.buffer && <span className="text-xs text-[#8a90a2]">{t.buffer.duration.toFixed(2)}s</span>}
-            {!t.buffer && <span className="text-xs text-[#f59e0b]">empty</span>}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onRecordInto(t.id);
-              }}
-              className="text-xs px-2 py-0.5 rounded bg-red-600/20 text-red-300 hover:bg-red-600/40"
-              title="Record into this track"
-            >
-              ● rec
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onRemove(t.id);
-              }}
-              className="text-xs text-red-400 hover:text-red-300"
-            >
-              delete
-            </button>
-          </div>
-          {t.buffer ? (
-            <Waveform buffer={t.buffer} color={t.color} />
-          ) : (
-            <div className="h-12 rounded bg-black/30 flex items-center justify-center gap-2 text-xs">
-              <button onClick={(e) => { e.stopPropagation(); onRecordInto(t.id); }} className="px-2 py-1 rounded bg-red-600/20 text-red-300 hover:bg-red-600/40">● Record</button>
-              <button onClick={(e) => { e.stopPropagation(); onUploadInto(t.id); }} className="px-2 py-1 rounded bg-white/5 hover:bg-white/10">⬆ Upload</button>
-            </div>
-          )}
-          {t.buffer && (
-            <div className="flex items-center gap-3 mt-2 text-xs">
-              <label className="flex items-center gap-1">
-                Gain
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.01}
-                  value={t.gain}
-                  onChange={(e) => onUpdate(t.id, { gain: parseFloat(e.target.value) })}
-                  className="w-24"
-                />
-                {t.gain.toFixed(2)}
-              </label>
-              <label className="flex items-center gap-1">
-                Pan
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.01}
-                  value={t.pan}
-                  onChange={(e) => onUpdate(t.id, { pan: parseFloat(e.target.value) })}
-                  className="w-20"
-                />
-              </label>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUpdate(t.id, { mute: !t.mute });
-                }}
-                className={`px-2 py-0.5 rounded ${t.mute ? "bg-red-500/30 text-red-300" : "bg-white/5"}`}
-              >
-                M
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUpdate(t.id, { solo: !t.solo });
-                }}
-                className={`px-2 py-0.5 rounded ${t.solo ? "bg-yellow-500/30 text-yellow-300" : "bg-white/5"}`}
-              >
-                S
-              </button>
-              <label className="flex items-center gap-1 text-xs" onClick={(e)=>e.stopPropagation()}>
-                <input type="checkbox" checked={t.playing !== false} onChange={(e) => onUpdate(t.id, { playing: e.target.checked })} />
-                Play
-              </label>
-            </div>
-          )}
-        </div>
+          onDragEnd={() => {
+            setDragIdx(null);
+            setOverIdx(null);
+          }}
+          onDropFiles={(files) => onDropFilesInto(t.id, files)}
+        />
       ))}
+
+      <button
+        onClick={onAddTrack}
+        className="w-full py-2.5 rounded-xl border border-dashed border-white/10 text-[#7f879b] hover:text-white hover:border-white/25 hover:bg-white/[0.03] transition text-xs flex items-center justify-center gap-1.5"
+      >
+        <IconPlus size={13} /> Add track
+      </button>
     </div>
   );
 }

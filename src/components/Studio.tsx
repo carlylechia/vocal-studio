@@ -19,6 +19,8 @@ import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
 import { PianoRoll } from "./PianoRoll";
 import { SpectrumAnalyzer } from "./SpectrumAnalyzer";
+import { trimBuffer, cutRegion, silenceRegion, denoiseBuffer, normalizeBuffer, fadeBuffer, makeInstrumentalBuffer, bufferPeakDb } from "@/lib/audio/edit";
+import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
@@ -32,26 +34,28 @@ function newId() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-async function fileToAudioBuffer(file: File, ctx: AudioContext): Promise<AudioBuffer> {
-  const name = file.name.toLowerCase();
-  if (name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".webm") || file.type.startsWith("video/")) {
-    // use ffmpeg.wasm to extract audio
-    const { loadFfmpeg } = await import("@/lib/export/mp3");
-    // reuse ffmpeg loader by importing module
-    const mod = await import("@/lib/export/mp3");
-    // @ts-ignore
-    const ffmpeg = await mod.loadFfmpeg();
-    // @ts-ignore
-    const { fetchFile } = await import(/* webpackIgnore: true */ "https://esm.sh/@ffmpeg/util@0.12.1");
-    await ffmpeg.writeFile("input", await fetchFile(file));
-    await ffmpeg.exec(["-i", "input", "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "out.wav"]);
-    const data = await ffmpeg.readFile("out.wav");
-    const blob = new Blob([data.buffer], { type: "audio/wav" });
-    const arr = await blob.arrayBuffer();
-    return ctx.decodeAudioData(arr);
+async function fileToAudioBuffer(
+  file: File,
+  ctx: AudioContext,
+  onProgress?: (p: number) => void
+): Promise<AudioBuffer> {
+  const isVideo =
+    file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|mkv|avi|flv|wmv)$/i.test(file.name);
+
+  if (isVideo) {
+    const { mediaToWav } = await import("@/lib/export/mp3");
+    const wav = await mediaToWav(file, onProgress);
+    return ctx.decodeAudioData(await wav.arrayBuffer());
   }
-  const arr = await file.arrayBuffer();
-  return ctx.decodeAudioData(arr);
+
+  try {
+    return await ctx.decodeAudioData(await file.arrayBuffer());
+  } catch {
+    // containers the browser cannot decode natively (some m4a/ogg/flac files)
+    const { mediaToWav } = await import("@/lib/export/mp3");
+    const wav = await mediaToWav(file, onProgress);
+    return ctx.decodeAudioData(await wav.arrayBuffer());
+  }
 }
 
 export default function Studio() {
@@ -89,7 +93,33 @@ export default function Studio() {
   const recordingTargetRef = useRef<string | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const playStartRef = useRef(0);
+  const playBaseRef = useRef(0);
+  const playheadRef = useRef(0);
+  const isPlayingRef = useRef(false);
+  const tracksRef = useRef<Track[]>([]);
   const rafRef = useRef<number>(0);
+  const [toast, setToast] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
+  const recStartRef = useRef(0);
+  const recPausedAtRef = useRef(0);
+  const recPausedTotalRef = useRef(0);
+  const [busyTrackId, setBusyTrackId] = useState<string | null>(null);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [mobileNav, setMobileNav] = useState(false);
+
+  useEffect(() => {
+    tracksRef.current = tracks;
+  }, [tracks]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const notify = useCallback((msg: string, kind: "ok" | "err" = "ok") => {
+    setToast({ msg, kind });
+  }, []);
 
   useEffect(() => {
     const eng = getEngine();
@@ -103,7 +133,7 @@ export default function Studio() {
         setTracks((prev) =>
           prev.map((t) => {
             if (t.id !== target) return t;
-            const next = { ...t, buffer: buf, kind: "vocal" as const };
+            const next = { ...t, buffer: buf, kind: "vocal" as const, offset: 0, trimEnd: null };
             if (t.buffer) {
               // reuse graph
             } else {
@@ -139,6 +169,8 @@ export default function Studio() {
         sidechain: false,
         sidechainAmount: 0.8,
         sidechainTrigger: "mix",
+          offset: 0,
+          trimEnd: null,
           recordedAt: Date.now(),
           color: COLORS[tracks.length % COLORS.length],
         };
@@ -149,15 +181,29 @@ export default function Studio() {
       setIsPaused(false);
       setRecordingTargetId(null);
       recordingTargetRef.current = null;
+      recStartRef.current = 0;
+      recPausedAtRef.current = 0;
+      recPausedTotalRef.current = 0;
+      playheadRef.current = 0;
+      setPlayhead(0);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (!isRecording) return;
-    const iv = setInterval(() => setLevel(recorderRef.current?.getLevel() ?? 0), 50);
+    const iv = setInterval(() => {
+      setLevel(recorderRef.current?.getLevel() ?? 0);
+      if (!isPaused) {
+        const elapsed =
+          (performance.now() - recStartRef.current - recPausedTotalRef.current) / 1000;
+        const pos = Math.max(0, elapsed);
+        playheadRef.current = pos;
+        setPlayhead(pos);
+      }
+    }, 80);
     return () => clearInterval(iv);
-  }, [isRecording]);
+  }, [isRecording, isPaused]);
 
   useEffect(() => {
     listProjects().then(async (ps) => {
@@ -174,14 +220,17 @@ export default function Studio() {
     if (!eng) return;
     backingSourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
     backingSourcesRef.current = [];
-    const ctx = eng.ctx;
-    const start = ctx.currentTime + 0.05;
-    tracks.forEach((t) => {
-      if (!t.buffer || t.id === excludeId || t.mute || t.playing === false) return;
-      const src = eng.playBuffer(t.buffer, t, start);
-      backingSourcesRef.current.push(src);
+    const when = eng.ctx.currentTime + 0.08;
+    const anySolo = tracksRef.current.some((t) => t.solo);
+    tracksRef.current.forEach((t) => {
+      if (!t.buffer || t.id === excludeId) return;
+      if (t.mute || t.playing === false || (anySolo && !t.solo)) return;
+      const len = Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0));
+      if (len <= 0.01) return;
+      const src = eng.playTrack(t, when, t.offset ?? 0, len);
+      if (src) backingSourcesRef.current.push(src);
     });
-  }, [tracks]);
+  }, []);
 
   const startRecord = useCallback(async (targetId?: string) => {
     await engineRef.current?.resume();
@@ -189,6 +238,9 @@ export default function Studio() {
     setRecordingTargetId(targetId || null);
     setIsRecording(true);
     setIsPaused(false);
+    recStartRef.current = performance.now();
+    recPausedAtRef.current = 0;
+    recPausedTotalRef.current = 0;
     await recorderRef.current?.start();
     if (targetId && recordWithBacking) {
       playBacking(targetId);
@@ -197,11 +249,14 @@ export default function Studio() {
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
+    recPausedAtRef.current = performance.now();
     setIsPaused(true);
   }, []);
 
   const resumeRecord = useCallback(() => {
     recorderRef.current?.resumeRec();
+    if (recPausedAtRef.current) recPausedTotalRef.current += performance.now() - recPausedAtRef.current;
+    recPausedAtRef.current = 0;
     setIsPaused(false);
   }, []);
 
@@ -211,79 +266,187 @@ export default function Studio() {
     recorderRef.current?.stop();
   }, []);
 
-  const play = useCallback(async () => {
-    await engineRef.current?.resume();
-    sourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
-    sourcesRef.current = [];
-    const ctx = engineRef.current!.ctx;
-    const anySolo = tracks.some((t) => t.solo);
-    const playable = tracks.filter((t) => t.buffer && t.playing !== false && !t.mute && !(anySolo && !t.solo));
-    const start = ctx.currentTime + 0.05;
-    playStartRef.current = start;
-    for (const t of playable) {
-      if (!t.buffer) continue;
-      const src = engineRef.current!.playBuffer(t.buffer, t, start);
-      sourcesRef.current.push(src);
-    }
-    setIsPlaying(true);
+  const clipLength = (t: Track) =>
+    t.buffer ? Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0)) : 0;
+
+  const projectDuration = useCallback(() => {
+    const d = Math.max(0, ...tracksRef.current.map(clipLength));
+    return Number.isFinite(d) ? d : 0;
+  }, []);
+
+  const currentPos = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng || !isPlayingRef.current) return playheadRef.current;
+    return Math.max(0, playBaseRef.current + (eng.ctx.currentTime - playStartRef.current));
+  }, []);
+
+  const runSidechain = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const now = eng.ctx.currentTime;
+    const buf = new Uint8Array(eng.masterAnalyser.frequencyBinCount);
+    tracksRef.current.forEach((t) => {
+      if (!t.sidechain) return;
+      const node = eng.trackNodes.get(t.id);
+      if (!node?.sidechainGain) return;
+      const analyser =
+        t.sidechainTrigger === "mix"
+          ? eng.masterAnalyser
+          : eng.trackNodes.get(t.sidechainTrigger)?.analyser ?? eng.masterAnalyser;
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const v = (buf[i] - 128) / 128;
+        sum += v * v;
+      }
+      const level = Math.sqrt(sum / buf.length);
+      const duck = 1 - t.sidechainAmount * Math.min(1, level * 3);
+      node.sidechainGain.gain.setTargetAtTime(Math.max(0.08, duck), now, 0.02);
+    });
+  }, []);
+
+  const startRaf = useCallback(() => {
+    cancelAnimationFrame(rafRef.current);
     const tick = () => {
-      const now = ctx.currentTime;
-      const elapsed = now - playStartRef.current;
-      setPlayhead(Math.max(0, elapsed));
-      // sidechain ducking
       const eng = engineRef.current;
-      if (eng) {
-        tracks.forEach((t) => {
-          if (!t.sidechain) return;
-          const node = eng.trackNodes.get(t.id);
-          if (!node?.sidechainGain) return;
-          let analyser: AnalyserNode | null = null;
-          if (t.sidechainTrigger === "mix") analyser = eng.masterAnalyser;
-          else {
-            const trigNode = eng.trackNodes.get(t.sidechainTrigger);
-            analyser = trigNode?.analyser ?? eng.masterAnalyser;
-          }
-          const data = new Uint8Array(analyser.frequencyBinCount);
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i++) { const v = (data[i]-128)/128; sum += v*v; }
-          const level = Math.sqrt(sum/data.length);
-          const duck = 1 - t.sidechainAmount * Math.min(1, level * 3);
-          node.sidechainGain.gain.setTargetAtTime(Math.max(0.1, duck), now, 0.02);
-        });
-      }
-      const maxDur = Math.max(...tracks.map((t) => t.buffer?.duration ?? 0), 0);
-      if (elapsed < maxDur) {
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
+      if (!eng || !isPlayingRef.current) return;
+      const pos = Math.max(0, playBaseRef.current + (eng.ctx.currentTime - playStartRef.current));
+      playheadRef.current = pos;
+      setPlayhead(pos);
+      runSidechain();
+      if (pos >= projectDuration() + 0.05) {
+        engineRef.current?.stopAllSources();
+        isPlayingRef.current = false;
         setIsPlaying(false);
+        playheadRef.current = 0;
+        setPlayhead(0);
+        return;
       }
+      rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [tracks]);
+  }, [projectDuration, runSidechain]);
+
+  const startFrom = useCallback(
+    (pos: number) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.stopAllSources();
+      const anySolo = tracksRef.current.some((t) => t.solo);
+      const when = eng.ctx.currentTime + 0.045;
+      playBaseRef.current = pos;
+      playStartRef.current = when;
+      tracksRef.current.forEach((t) => {
+        if (!t.buffer) return;
+        const audible = t.playing !== false && !t.mute && (!anySolo || t.solo);
+        if (!audible) return;
+        const clipStart = t.offset ?? 0;
+        const len = clipLength(t);
+        if (len <= 0.01 || pos >= len) return;
+        eng.playTrack(t, when, clipStart + pos, len - pos);
+      });
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      startRaf();
+    },
+    [startRaf]
+  );
+
+  const play = useCallback(async () => {
+    await engineRef.current?.resume();
+    const dur = projectDuration();
+    let pos = playheadRef.current;
+    if (dur <= 0.02) {
+      notify("Add or record audio first.", "err");
+      return;
+    }
+    if (pos >= dur - 0.05) pos = 0;
+    startFrom(pos);
+  }, [projectDuration, startFrom, notify]);
+
+  const pause = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const pos = Math.min(projectDuration(), currentPos());
+    eng.stopAllSources();
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    cancelAnimationFrame(rafRef.current);
+    playheadRef.current = pos;
+    setPlayhead(pos);
+  }, [currentPos, projectDuration]);
 
   const stop = useCallback(() => {
-    sourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
-    sourcesRef.current = [];
-    cancelAnimationFrame(rafRef.current);
+    engineRef.current?.stopAllSources();
+    isPlayingRef.current = false;
     setIsPlaying(false);
+    cancelAnimationFrame(rafRef.current);
+    playheadRef.current = 0;
     setPlayhead(0);
   }, []);
 
-  const removeTrack = useCallback((id: string) => {
-    engineRef.current?.removeTrack(id);
-    setTracks((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+  const seek = useCallback(
+    (sec: number) => {
+      const dur = projectDuration();
+      const pos = Math.max(0, Math.min(dur > 0 ? dur : sec, sec));
+      playheadRef.current = pos;
+      setPlayhead(pos);
+      if (isPlayingRef.current) startFrom(pos);
+    },
+    [projectDuration, startFrom]
+  );
+
+  const toggleTrackPlay = useCallback(
+    (id: string) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t) return;
+      const turningOn = t.playing === false;
+      const next = tracksRef.current.map((x) => (x.id === id ? { ...x, playing: turningOn } : x));
+      tracksRef.current = next;
+      setTracks(next);
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.applyMix(next);
+      if (!isPlayingRef.current) return;
+      if (turningOn) {
+        const pos = currentPos();
+        const clipStart = t.offset ?? 0;
+        const len = clipLength(t);
+        if (t.buffer && pos < len && !t.mute) {
+          eng.playTrack({ ...t, playing: true }, eng.ctx.currentTime + 0.03, clipStart + pos, len - pos);
+        }
+      } else {
+        eng.stopTrack(id);
+      }
+    },
+    [currentPos]
+  );
+
+  const removeTrack = useCallback(
+    (id: string) => {
+      engineRef.current?.removeTrack(id);
+      setTracks((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        tracksRef.current = next;
+        if (next.length === 0) stop();
+        return next;
+      });
+      if (detailTrackId === id) setDetailTrackId(null);
+      notify("Track deleted");
+    },
+    [detailTrackId, stop, notify]
+  );
 
   const updateTrack = useCallback((id: string, patch: Partial<Track>) => {
-    setTracks((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const next = { ...t, ...patch };
-        engineRef.current?.updateTrack(next);
-        return next;
-      })
-    );
+    setTracks((prev) => {
+      const next = prev.map((t) => (t.id === id ? { ...t, ...patch } : t));
+      tracksRef.current = next;
+      const eng = engineRef.current;
+      const updated = next.find((t) => t.id === id);
+      if (eng && updated) eng.updateTrack(updated);
+      eng?.applyMix(next);
+      return next;
+    });
   }, []);
 
   const renameTrack = useCallback((id: string, name: string) => updateTrack(id, { name }), [updateTrack]);
@@ -314,6 +477,8 @@ export default function Studio() {
       sidechain: false,
       sidechainAmount: 0.8,
       sidechainTrigger: "mix",
+      offset: 0,
+      trimEnd: null,
       recordedAt: Date.now(),
       color: COLORS[tracks.length % COLORS.length],
     };
@@ -330,32 +495,150 @@ export default function Studio() {
     });
   }, []);
 
+  const applyBufferEdit = useCallback(
+    async (
+      id: string,
+      label: string,
+      fn: (buf: AudioBuffer, progress: (p: number) => void) => Promise<AudioBuffer> | AudioBuffer
+    ) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      setBusyTrackId(id);
+      setBusyLabel(label);
+      try {
+        await new Promise((r) => setTimeout(r, 40));
+        const out = await fn(t.buffer, (p) => setBusyLabel(`${label} ${Math.round(p * 100)}%`));
+        updateTrack(id, { buffer: out, offset: 0, trimEnd: null });
+        if (isPlayingRef.current) {
+          const pos = currentPos();
+          startFrom(pos);
+        }
+        notify(label + " applied");
+      } catch (e: any) {
+        notify(label + " failed: " + (e?.message ?? e), "err");
+      } finally {
+        setBusyTrackId(null);
+        setBusyLabel(null);
+      }
+    },
+    [updateTrack, notify, currentPos, startFrom]
+  );
+
+  const editSelection = useCallback(
+    (id: string, action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize", start: number, end: number) => {
+      const labels: Record<string, string> = {
+        cut: "Cut",
+        silence: "Silence",
+        fadeIn: "Fade in",
+        fadeOut: "Fade out",
+        denoise: "Denoise",
+        normalize: "Normalize",
+      };
+      applyBufferEdit(id, labels[action] ?? "Edit", (buf, progress) => {
+        switch (action) {
+          case "cut":
+            return cutRegion(buf, start, end);
+          case "silence":
+            return silenceRegion(buf, start, end);
+          case "fadeIn":
+            return fadeBuffer(buf, Math.max(0.01, end - start), 0);
+          case "fadeOut":
+            return fadeBuffer(buf, 0, Math.max(0.01, end - start));
+          case "normalize":
+            return normalizeBuffer(buf, -1);
+          case "denoise":
+            return denoiseBuffer(buf, 0.6, progress);
+        }
+      });
+    },
+    [applyBufferEdit]
+  );
+
+  const denoiseTrack = useCallback(
+    (id: string) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      editSelection(id, "denoise", t.offset ?? 0, t.trimEnd ?? t.buffer.duration);
+    },
+    [editSelection]
+  );
+
+  const makeInstrumental = useCallback(
+    (id: string) => {
+      applyBufferEdit(id, "Instrumental", (buf) => makeInstrumentalBuffer(buf, 0.95));
+    },
+    [applyBufferEdit]
+  );
+
+  const duplicateTrack = useCallback((id: string) => {
+    const t = tracksRef.current.find((x) => x.id === id);
+    if (!t) return;
+    const copy: Track = {
+      ...t,
+      id: newId(),
+      name: t.name + " copy",
+      offset: t.offset ?? 0,
+      trimEnd: t.trimEnd ?? null,
+      color: COLORS[(tracksRef.current.length + 1) % COLORS.length],
+    };
+    const next = [...tracksRef.current, copy];
+    tracksRef.current = next;
+    setTracks(next);
+    if (copy.buffer) engineRef.current?.createTrackGraph(copy);
+    engineRef.current?.applyMix(next);
+    notify("Track duplicated");
+  }, [notify]);
+
+  const exportStem = useCallback(
+    (id: string) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      const s = t.offset ?? 0;
+      const e = t.trimEnd ?? t.buffer.duration;
+      const buf = s > 0.001 || e < t.buffer.duration - 0.001 ? trimBuffer(t.buffer, s, e) : t.buffer;
+      downloadBlob(audioBufferToWav(buf), `${t.name.replace(/[^a-z0-9\-_ ]/gi, "") || "stem"}.wav`);
+      notify("Stem exported");
+    },
+    [notify]
+  );
+
   const importIntoTrack = useCallback(async (trackId: string, file: File) => {
     setImportBusy(true);
     setImportStatus("Importing " + file.name + "…");
+    notify("Importing " + file.name + "…");
     try {
       await engineRef.current?.resume();
       const buf = await fileToAudioBuffer(file, engineRef.current!.ctx);
       setTracks((prev) =>
         prev.map((t) => {
           if (t.id !== trackId) return t;
-          const next = { ...t, buffer: buf, kind: "instrumental" as const, name: t.name === "Empty track" ? file.name.replace(/\.[^.]+$/, "") : t.name };
+          const next = {
+            ...t,
+            buffer: buf,
+            kind: "instrumental" as const,
+            offset: 0,
+            trimEnd: null,
+            name: /^(Empty track|Track \d+)$/.test(t.name) ? file.name.replace(/\.[^.]+$/, "") : t.name,
+          };
           if (!t.buffer) engineRef.current?.createTrackGraph(next);
           engineRef.current?.updateTrack(next);
           return next;
         })
       );
       setImportStatus("Imported " + file.name);
+      notify("Imported " + file.name);
     } catch (e: any) {
       setImportStatus("Import failed: " + (e?.message ?? e));
+      notify("Import failed: " + (e?.message ?? e), "err");
     } finally {
       setImportBusy(false);
     }
-  }, []);
+  }, [notify]);
 
   const importFile = useCallback(async (file: File) => {
     setImportBusy(true);
     setImportStatus("Importing " + file.name + "…");
+    notify("Importing " + file.name + "…");
     try {
       await engineRef.current?.resume();
       const buf = await fileToAudioBuffer(file, engineRef.current!.ctx);
@@ -384,24 +667,38 @@ export default function Studio() {
         sidechain: false,
         sidechainAmount: 0.8,
         sidechainTrigger: "mix",
+        offset: 0,
+        trimEnd: null,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
       setTracks((prev) => [...prev, t]);
       engineRef.current?.createTrackGraph(t);
       setImportStatus("Imported " + file.name);
+      notify("Imported " + file.name);
     } catch (e: any) {
       setImportStatus("Import failed: " + (e?.message ?? e));
+      notify("Import failed: " + (e?.message ?? e), "err");
     } finally {
       setImportBusy(false);
     }
-  }, [tracks.length]);
+  }, [tracks.length, notify]);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    const files = Array.from(e.dataTransfer.files);
-    files.forEach((f) => importFile(f));
-  }, [importFile]);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer.files || []);
+      const media = files.filter(
+        (f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || /\.(mp3|wav|m4a|aac|flac|ogg|mp4|mov|webm|mkv|avi)$/i.test(f.name)
+      );
+      if (media.length === 0) {
+        if (files.length) notify("Drop an audio or video file (mp3, wav, m4a, mp4, mov…)", "err");
+        return;
+      }
+      media.forEach((f) => importFile(f));
+    },
+    [importFile, notify]
+  );
 
   const aiSoundEngineer = useCallback(async () => {
     setAiEngineerBusy(true);
@@ -410,16 +707,31 @@ export default function Studio() {
       await engineRef.current?.resume();
       // Heuristic auto-mix
       const n = tracks.length || 1;
-      setTracks((prev) =>
-        prev.map((t, i) => {
+      setTracks((prev) => {
+        const next = prev.map((t) => {
           if (!t.buffer) return t;
-          // gain stage to -12 dBFS-ish, pan spread
-          const pan = n > 1 ? (i / (n - 1)) * 1.2 - 0.6 : 0;
-          const next = { ...t, gain: 0.85, pan: Math.max(-1, Math.min(1, pan)), eqLow: -1, eqMid: 0, eqHigh: 1.5 };
-          engineRef.current?.updateTrack(next);
-          return next;
-        })
-      );
+          // Peak-normalise each track toward -6 dBFS so nothing clips the master,
+          // then apply a gentle vocal-friendly tone curve. Pan is left alone —
+          // it is an artistic choice, not something to auto-set.
+          const peak = bufferPeakDb(t.buffer);
+          const gain = Number.isFinite(peak)
+            ? Math.min(2, Math.max(0.25, Math.pow(10, (-6 - peak) / 20)))
+            : 1;
+          const isVocal = t.kind === "vocal";
+          const tuned = {
+            ...t,
+            gain: Number(gain.toFixed(2)),
+            eqLow: isVocal ? -2 : -1,
+            eqMid: 0,
+            eqHigh: isVocal ? 2 : 1.5,
+          };
+          engineRef.current?.updateTrack(tuned);
+          return tuned;
+        });
+        tracksRef.current = next;
+        engineRef.current?.applyMix(next);
+        return next;
+      });
       // master chain: gentle
       setMaster((m) => ({
         ...m,
@@ -494,7 +806,9 @@ export default function Studio() {
       master,
       tracks: tracks.map(trackToProjectTrack),
     };
+    setSaveState("saving");
     await saveProject(proj);
+    setSaveState("saved");
     setProjectId(id);
     if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
     await refreshProjects();
@@ -520,14 +834,19 @@ export default function Studio() {
   }, [tracks]);
 
   const newProject = useCallback(() => {
+    stop();
+    setSelectedId(null);
+    setDetailTrackId(null);
     tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
     setTracks([]);
     setMaster(DEFAULT_MASTER);
     setProjectName("Untitled Project");
     setProjectId(null);
-  }, [tracks]);
+    notify("New project");
+  }, [tracks, stop, notify]);
 
   const restoreSnapshot = useCallback((snap: { tracks: Track[]; master: MasterSettings; projectName: string }) => {
+    stop();
     isRestoringRef.current = true;
     tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
     const ctx = engineRef.current?.ctx;
@@ -539,7 +858,7 @@ export default function Studio() {
     setMaster(snap.master);
     setProjectName(snap.projectName);
     setTimeout(() => { isRestoringRef.current = false; }, 0);
-  }, [tracks]);
+  }, [tracks, stop]);
 
   const pushHistory = useCallback(() => {
     if (isRestoringRef.current) return;
@@ -577,7 +896,9 @@ export default function Studio() {
       if (!projectId) setProjectId(id);
       const existing = projects.find((p) => p.id === id);
       const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+      setSaveState("saving");
       await saveProject(proj);
+      setSaveState("saved");
       if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
       await refreshProjects();
     }, 1500);
@@ -620,6 +941,8 @@ export default function Studio() {
         sidechain: false,
         sidechainAmount: 0.8,
         sidechainTrigger: "mix",
+        offset: 0,
+        trimEnd: null,
         recordedAt: Date.now(),
         color: COLORS[tracks.length % COLORS.length],
       };
@@ -638,279 +961,534 @@ export default function Studio() {
     downloadBlob(wav, "mix.wav");
   }, [tracks, master]);
 
-  const selected = tracks.find((t) => t.id === selectedId) ?? null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing =
+        !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (typing || mod) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (isRecording) return;
+        if (isPlaying) pause();
+        else play();
+      } else if (e.key === "Escape") {
+        if (detailTrackId) setDetailTrackId(null);
+        else if (projectsOpen) setProjectsOpen(false);
+        else if (isRecording) stopRecord();
+        else if (isPlaying) stop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isPlaying, isRecording, pause, play, stop, undo, redo, detailTrackId, projectsOpen, stopRecord]);
+
+  const duration = Math.max(0, ...tracks.map(clipLength));
+  const recordTargetName = tracks.find((t) => t.id === recordingTargetId)?.name ?? null;
+  const canUndo = historyIndexRef.current > 0;
+  const canRedo = historyIndexRef.current < historyRef.current.length - 1;
+
+  const NAV: { group: string; items: { key: typeof tab; label: string; icon: React.ReactNode }[] }[] = [
+    {
+      group: "Studio",
+      items: [
+        { key: "tracks", label: "Tracks", icon: <IconGrid size={15} /> },
+        { key: "mixer", label: "Mixer", icon: <IconSliders size={15} /> },
+        { key: "master", label: "Master", icon: <IconSparkles size={15} /> },
+        { key: "export", label: "Export", icon: <IconDownload size={15} /> },
+      ],
+    },
+    {
+      group: "Create",
+      items: [
+        { key: "piano", label: "Piano Roll", icon: <IconPiano size={15} /> },
+        { key: "drums", label: "Beatbox → Drums", icon: <IconDrum size={15} /> },
+        { key: "midi", label: "Vocal → MIDI", icon: <IconWave size={15} /> },
+        { key: "acapella", label: "Acapella", icon: <IconMic size={15} /> },
+      ],
+    },
+    {
+      group: "Library",
+      items: [
+        { key: "assets", label: "Assets", icon: <IconFolder size={15} /> },
+        { key: "analyzer", label: "Spectrum", icon: <IconWave size={15} /> },
+      ],
+    },
+    {
+      group: "Assist",
+      items: [{ key: "ai", label: "AI Assist", icon: <IconSparkles size={15} /> }],
+    },
+  ];
+
+  const goTab = (k: typeof tab) => {
+    setTab(k);
+    setMobileNav(false);
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="flex items-center justify-between px-6 py-3 border-b border-white/5 bg-black/30 backdrop-blur">
-        <div className="flex items-center gap-3">
-          <img src="/logo.svg" alt="teChia Studio" className="w-9 h-9" />
-          <div>
-            <div className="font-semibold leading-tight">teChia Studio (tS)</div>
-            <div className="text-xs text-[#8a90a2]">Mouth → Master · production grade · free core, your API</div>
+      {/* ---------------------------------------------------------------- */}
+      {/* Header                                                           */}
+      {/* ---------------------------------------------------------------- */}
+      <header className="glass sticky top-0 z-40">
+        <div className="flex items-center gap-2 px-3 md:px-5 h-14">
+          <button
+            className="icon-btn md:hidden"
+            onClick={() => setMobileNav(true)}
+            aria-label="Open menu"
+          >
+            <IconMenu size={18} />
+          </button>
+
+          <a href="#" className="flex items-center gap-2 shrink-0" onClick={(e) => e.preventDefault()}>
+            <img src="/logo.svg" alt="teChia Studio" className="w-8 h-8 rounded-lg" />
+            <div className="hidden sm:block leading-none">
+              <div className="text-[13px] font-semibold tracking-tight">
+                teChia <span className="text-[#8a90a2] font-normal">Studio</span>
+              </div>
+              <div className="text-[9px] uppercase tracking-[0.18em] text-[#6f778b] mt-0.5">
+                Mouth → Master
+              </div>
+            </div>
+          </a>
+
+          <div className="hidden md:block w-px h-6 bg-white/10 mx-1.5" />
+
+          <input
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            className="!bg-transparent !border-transparent hover:!border-white/10 focus:!border-[#7c5cff]/60 !px-2 !py-1 text-[13px] font-medium w-[130px] sm:w-[190px] rounded-md min-w-0"
+            aria-label="Project name"
+          />
+
+          <span className="hidden lg:flex items-center gap-1.5 text-[10px] text-[#6f778b]">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                saveState === "saving" ? "bg-[#f59e0b] animate-pulse" : "bg-[#3ddc97]"
+              }`}
+            />
+            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved locally" : "Autosave on"}
+          </span>
+
+          <div className="ml-auto flex items-center gap-1">
+            <div className="hidden sm:flex items-center gap-0.5 mr-1">
+              <button
+                onClick={undo}
+                disabled={!canUndo}
+                className="icon-btn disabled:opacity-30"
+                title="Undo"
+                aria-label="Undo"
+              >
+                <IconUndo size={15} />
+              </button>
+              <button
+                onClick={redo}
+                disabled={!canRedo}
+                className="icon-btn disabled:opacity-30"
+                title="Redo"
+                aria-label="Redo"
+              >
+                <IconRedo size={15} />
+              </button>
+            </div>
+
+            <button
+              onClick={aiSoundEngineer}
+              disabled={aiEngineerBusy || tracks.length === 0}
+              className="btn btn-primary !h-9"
+              title="One-click mix + master by the AI sound engineer"
+            >
+              {aiEngineerBusy ? (
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              ) : (
+                <IconSparkles size={14} />
+              )}
+              <span className="hidden md:inline">{aiEngineerBusy ? "Engineering…" : "AI Engineer"}</span>
+            </button>
+
+            <button
+              onClick={() => setProjectsOpen(true)}
+              className="btn !h-9 !px-2.5"
+              title="Projects"
+              aria-label="Projects"
+            >
+              <IconFolder size={15} />
+              <span className="hidden lg:inline">Projects</span>
+            </button>
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="icon-btn"
+              title="Settings & API keys"
+              aria-label="Settings"
+            >
+              <IconSettings size={16} />
+            </button>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button onClick={undo} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10" title="Undo">↶ Undo</button>
-          <button onClick={redo} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10" title="Redo">↷ Redo</button>
-          <button
-            onClick={aiSoundEngineer}
-            disabled={aiEngineerBusy || tracks.length === 0}
-            className="px-3 py-1.5 text-sm rounded-md bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold disabled:opacity-50"
-          >
-            {aiEngineerBusy ? "Engineering…" : "🎛 AI Sound Engineer"}
-          </button>
-          <button
-            onClick={() => setProjectsOpen(true)}
-            className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10"
-          >
-            📁 Projects
-          </button>
-          <button
-            onClick={() => setSettingsOpen(true)}
-            className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10"
-          >
-            ⚙ Settings / API keys
-          </button>
         </div>
       </header>
 
       {aiEngineerStatus && (
-        <div className="px-6 py-2 text-xs text-[#2dd4bf] bg-[#2dd4bf]/5 border-b border-white/5">{aiEngineerStatus}</div>
+        <div className="px-4 py-1.5 text-[11px] text-[#5eead4] bg-[#2dd4bf]/5 border-b border-white/5 flex items-center gap-2">
+          <IconSparkles size={12} />
+          {aiEngineerStatus}
+        </div>
       )}
 
-      <div className="flex items-center gap-3 px-6 py-3 border-b border-white/5 bg-[#0d1017]">
-        {!isRecording && (
-          <button
-            onClick={() => startRecord()}
-            className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-sm"
-          >
-            ● Record
-          </button>
-        )}
-        {isRecording && !isPaused && (
-          <button onClick={pauseRecord} className="px-4 py-2 rounded-full bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-sm">
-            ❚❚ Pause
-          </button>
-        )}
-        {isRecording && isPaused && (
-          <button onClick={resumeRecord} className="px-4 py-2 rounded-full bg-green-500 hover:bg-green-400 text-black font-bold text-sm">
-            ▶ Resume
-          </button>
-        )}
-        {isRecording && (
-          <button onClick={stopRecord} className="px-4 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white font-bold text-sm">
-            ■ Stop
-          </button>
-        )}
-        <button
-          onClick={isPlaying ? stop : play}
-          className="px-4 py-2 rounded-full bg-[#7c5cff] hover:bg-[#6a4df0] text-white font-bold text-sm"
-        >
-          {isPlaying ? "■ Stop" : "▶ Play"}
-        </button>
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={importBusy}
-          className="px-4 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm disabled:opacity-50"
-        >
-          {importBusy ? "Importing…" : "⬆ Import Instrumental"}
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="audio/*,video/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            const files = Array.from(e.target.files || []);
-            if (pendingUploadTrackId) {
-              files.forEach((f) => importIntoTrack(pendingUploadTrackId, f));
-              setPendingUploadTrackId(null);
-            } else {
-              files.forEach((f) => importFile(f));
-            }
-            e.target.value = "";
-          }}
-        />
-        <div className="relative">
-          <button
-            onClick={() => setAddMenuOpen((v) => !v)}
-            className="px-3 py-2 rounded-full bg-[#1b2030] hover:bg-[#232940] border border-white/10 text-white text-sm"
-            title="Add track"
-          >
-            + Track
-          </button>
-          {addMenuOpen && (
-            <div className="absolute right-0 mt-2 w-48 bg-[#141821] border border-white/10 rounded-lg shadow-lg z-50">
-              <button onClick={() => { addTrack("vocal"); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Add Vocal Track</button>
-              <button onClick={() => { addTrack("instrumental"); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Add Instrumental Track</button>
-              <button onClick={() => { fileInputRef.current?.click(); setAddMenuOpen(false); }} className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5">Import Audio/Video</button>
-            </div>
-          )}
-        </div>
-        <input
-          value={projectName}
-          onChange={(e) => setProjectName(e.target.value)}
-          className="bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-xs w-40"
-        />
-        <label className="flex items-center gap-1 text-xs text-[#8a90a2]">
-          <input type="checkbox" checked={recordWithBacking} onChange={(e) => setRecordWithBacking(e.target.checked)} />
-          Backing while recording
-        </label>
-        <div className="flex-1 text-xs text-[#8a90a2]">
-          {isRecording ? (isPaused ? "Paused" : "Recording…") : importStatus || `Playhead: ${playhead.toFixed(2)}s · ${tracks.length} track(s)`}
-        </div>
-        <div className="text-xs text-[#8a90a2]">Input level: {(level * 100).toFixed(0)}%</div>
-      </div>
+      {/* ---------------------------------------------------------------- */}
+      {/* Transport                                                        */}
+      {/* ---------------------------------------------------------------- */}
+      <Transport
+        isPlaying={isPlaying}
+        isRecording={isRecording}
+        isPaused={isPaused}
+        playhead={playhead}
+        duration={duration}
+        inputLevel={level}
+        recordTargetName={recordTargetName}
+        importBusy={importBusy}
+        recordWithBacking={recordWithBacking}
+        onPlay={play}
+        onPause={pause}
+        onStop={stop}
+        onRecord={() => {
+          const sel = tracks.find((t) => t.id === selectedId);
+          startRecord(sel && !sel.buffer ? sel.id : undefined);
+        }}
+        onPauseRecord={pauseRecord}
+        onResumeRecord={resumeRecord}
+        onStopRecord={stopRecord}
+        onImport={() => fileInputRef.current?.click()}
+        onAddTrack={() => addTrack("vocal")}
+        onToggleBacking={() => setRecordWithBacking((v) => !v)}
+        onSeek={seek}
+      />
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.mp4,.mov,.webm,.mkv"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          if (pendingUploadTrackId) {
+            files.forEach((f) => importIntoTrack(pendingUploadTrackId, f));
+            setPendingUploadTrackId(null);
+          } else {
+            files.forEach((f) => importFile(f));
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* ---------------------------------------------------------------- */}
+      {/* Body                                                             */}
+      {/* ---------------------------------------------------------------- */}
       <div
-        className="flex flex-1 min-h-0"
+        className="flex flex-1 min-h-0 relative"
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
       >
-        <aside className={`${sidebarOpen ? "block" : "hidden"} md:block w-64 border-r border-white/5 bg-[#0f1219] p-3 overflow-y-auto scrollbar absolute md:static z-30 h-full`}>
-          <button onClick={() => setSidebarOpen(false)} className="md:hidden mb-2 text-xs text-[#8a90a2]">Close ✕</button>
-          <div className="text-xs uppercase tracking-wide text-[#8a90a2] mb-2">Workspace</div>
-          {(
-            [
-              ["tracks", "Tracks"],
-              ["mixer", "Mixer"],
-              ["master", "Master"],
-              ["export", "Export"],
-              ["acapella", "Acapella"],
-              ["midi", "Vocal→MIDI"],
-              ["drums", "Beatbox→Drums"],
-              ["piano", "Piano Roll"],
-              ["analyzer", "Spectrum"],
-              ["assets", "Assets"],
-              ["ai", "AI Assist"],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              onClick={() => setTab(k)}
-              className={`w-full text-left px-3 py-2 rounded-md mb-1 text-sm ${
-                tab === k ? "bg-[#7c5cff]/20 text-white" : "hover:bg-white/5 text-[#8a90a2]"
-              }`}
-            >
-              {label}
+        {mobileNav && (
+          <div className="fixed inset-0 bg-black/65 backdrop-blur-sm z-30 md:hidden" onClick={() => setMobileNav(false)} />
+        )}
+
+        <aside
+          className={`${
+            mobileNav ? "flex" : "hidden"
+          } md:flex flex-col w-[232px] shrink-0 border-r border-white/5 bg-[#0a0c11]/95 md:bg-[#0a0c11]/60 fixed md:static inset-y-0 left-0 z-40 md:z-auto pt-14 md:pt-0`}
+        >
+          <div className="flex items-center justify-between px-3 py-2 md:hidden border-b border-white/5">
+            <span className="text-[11px] uppercase tracking-wider text-[#6f778b]">Menu</span>
+            <button className="icon-btn" onClick={() => setMobileNav(false)} aria-label="Close menu">
+              <IconX size={16} />
             </button>
-          ))}
-          <div className="mt-4">
-            <CoachTips />
+          </div>
+
+          <div className="flex-1 overflow-y-auto scrollbar px-2.5 py-3">
+            {NAV.map((g) => (
+              <div key={g.group} className="mb-4">
+                <div className="text-[9px] uppercase tracking-[0.16em] text-[#5f6779] px-2 mb-1.5">
+                  {g.group}
+                </div>
+                {g.items.map((item) => (
+                  <button
+                    key={item.key}
+                    onClick={() => goTab(item.key)}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-[7px] rounded-lg mb-0.5 text-[12.5px] transition ${
+                      tab === item.key
+                        ? "bg-gradient-to-r from-[#7c5cff]/22 to-transparent text-white border border-[#7c5cff]/25"
+                        : "text-[#8a90a2] hover:text-white hover:bg-white/[0.05] border border-transparent"
+                    }`}
+                  >
+                    <span className={tab === item.key ? "text-[#b9a6ff]" : "text-[#6f778b]"}>{item.icon}</span>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            ))}
+            <div className="mt-2">
+              <CoachTips />
+            </div>
+          </div>
+
+          <div className="px-3 py-2.5 border-t border-white/5 text-[9.5px] text-[#5f6779] leading-relaxed">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <IconSave size={11} /> Local-first · auto-saved
+            </div>
+            {projects.length > 0 && <div>{projects.length} project{projects.length > 1 ? "s" : ""} on this device</div>}
           </div>
         </aside>
 
-        <main className="flex-1 min-w-0 overflow-y-auto scrollbar p-4">
-          {tab === "tracks" && (
-            <TrackList
-              tracks={tracks}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              onRemove={removeTrack}
-              onRename={renameTrack}
-              onUpdate={updateTrack}
-              onReorder={reorderTracks}
-              onRecordInto={(id) => startRecord(id)}
-              onUploadInto={(id) => { setPendingUploadTrackId(id); fileInputRef.current?.click(); }}
-              onOpenDetail={(id) => setDetailTrackId(id)}
-            />
-          )}
-          {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
-          {tab === "master" && <MasterPanel master={master} onChange={setMaster} />}
-          {tab === "export" && (
-            <ExportPanel tracks={tracks} master={master} onWav={exportWav} />
-          )}
-          {tab === "acapella" && <AcapellaPanel tracks={tracks} engine={engineRef.current!} />}
-          {tab === "midi" && <VocalToMidi tracks={tracks} />}
-          {tab === "drums" && <BeatboxToDrums tracks={tracks} />}
-          {tab === "piano" && <PianoRoll />}
-          {tab === "analyzer" && <SpectrumAnalyzer />}
-          {tab === "assets" && <AssetLibrary onInsert={insertAsset} />}
-          {tab === "ai" && <AIPanel tracks={tracks} />}
+        <main className="flex-1 min-w-0 overflow-y-auto scrollbar">
+          <div className="max-w-5xl mx-auto px-3 md:px-5 py-3 md:py-4 pb-28">
+            {tab === "tracks" && (
+              <>
+                <div className="flex items-end justify-between mb-3">
+                  <div>
+                    <h1 className="text-base md:text-lg font-semibold tracking-tight">Session</h1>
+                    <p className="text-[11px] text-[#7f879b]">
+                      {tracks.length} track{tracks.length === 1 ? "" : "s"} · drag waveform handles to trim · drag across to cut
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button className="btn btn-sm" onClick={() => addTrack("vocal")}>
+                      + Vocal
+                    </button>
+                    <button className="btn btn-sm" onClick={() => addTrack("instrumental")}>
+                      + Instrumental
+                    </button>
+                  </div>
+                </div>
+                <TrackList
+                  tracks={tracks}
+                  selectedId={selectedId}
+                  playhead={playhead}
+                  isPlaying={isPlaying}
+                  recordingTargetId={recordingTargetId}
+                  busyTrackId={busyTrackId}
+                  busyLabel={busyLabel}
+                  onSelect={setSelectedId}
+                  onRemove={removeTrack}
+                  onRename={renameTrack}
+                  onUpdate={updateTrack}
+                  onReorder={reorderTracks}
+                  onRecordInto={(id) => startRecord(id)}
+                  onUploadInto={(id) => {
+                    setPendingUploadTrackId(id);
+                    fileInputRef.current?.click();
+                  }}
+                  onOpenDetail={(id) => setDetailTrackId(id)}
+                  onOpenFX={(id) => {
+                    setSelectedId(id);
+                    setTab("mixer");
+                  }}
+                  onDuplicate={duplicateTrack}
+                  onExportStem={exportStem}
+                  onMakeInstrumental={makeInstrumental}
+                  onDenoise={denoiseTrack}
+                  onEditSelection={editSelection}
+                  onSeek={seek}
+                  onToggleTrackPlay={toggleTrackPlay}
+                  onDropFilesInto={(id, files) => {
+                    const media = files.filter(
+                      (f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || /\.(mp3|wav|m4a|aac|flac|ogg|mp4|mov|webm|mkv|avi)$/i.test(f.name)
+                    );
+                    if (media.length === 0) {
+                      notify("That file isn't audio or video.", "err");
+                      return;
+                    }
+                    importIntoTrack(id, media[0]);
+                  }}
+                  onAddTrack={() => addTrack("vocal")}
+                  onRecord={() => startRecord()}
+                  onImport={() => fileInputRef.current?.click()}
+                />
+              </>
+            )}
+            {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
+            {tab === "master" && <MasterPanel master={master} onChange={setMaster} />}
+            {tab === "export" && <ExportPanel tracks={tracks} master={master} onWav={exportWav} />}
+            {tab === "acapella" && <AcapellaPanel tracks={tracks} engine={engineRef.current!} />}
+            {tab === "midi" && <VocalToMidi tracks={tracks} />}
+            {tab === "drums" && <BeatboxToDrums tracks={tracks} />}
+            {tab === "piano" && <PianoRoll />}
+            {tab === "analyzer" && <SpectrumAnalyzer />}
+            {tab === "assets" && <AssetLibrary onInsert={insertAsset} />}
+            {tab === "ai" && <AIPanel tracks={tracks} />}
+          </div>
         </main>
       </div>
 
+      {/* ---------------------------------------------------------------- */}
+      {/* Projects                                                         */}
+      {/* ---------------------------------------------------------------- */}
       {projectsOpen && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setProjectsOpen(false)}>
-          <div className="bg-[#141821] rounded-xl p-6 w-full max-w-lg border border-white/10" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-3" onClick={() => setProjectsOpen(false)}>
+          <div className="bg-[#0f1219] rounded-2xl p-4 md:p-5 w-full max-w-lg border border-white/10 shadow-2xl max-h-[88vh] overflow-y-auto scrollbar animate-slide-up" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-semibold">Projects</h2>
-              <button onClick={() => setProjectsOpen(false)} className="text-[#8a90a2] hover:text-white">✕</button>
+              <div>
+                <h2 className="text-base font-semibold">Projects</h2>
+                <p className="text-[10px] text-[#7f879b]">Saved in this browser (IndexedDB). Restored automatically on refresh.</p>
+              </div>
+              <button className="icon-btn" onClick={() => setProjectsOpen(false)} aria-label="Close">
+                <IconX size={16} />
+              </button>
             </div>
-            <div className="flex gap-2 mb-4 flex-wrap">
-              <button onClick={newProject} className="px-3 py-1.5 text-sm rounded-md bg-[#1b2030] hover:bg-[#232940] border border-white/10">New</button>
-              <button onClick={saveCurrentProject} className="px-3 py-1.5 text-sm rounded-md bg-[#7c5cff]">Save current</button>
-              <button onClick={async () => {
-                if (!isCloudConfigured()) { setImportStatus("Cloud not configured."); return; }
-                try {
-                  const id = projectId || Math.random().toString(36).slice(2,10);
-                  const now = Date.now();
-                  const existing = projects.find((p) => p.id === id);
-                  const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
-                  await cloudPush(proj);
-                  setImportStatus("Pushed to cloud.");
-                } catch (e:any) { setImportStatus("Cloud push failed: " + (e?.message ?? e)); }
-              }} className="px-3 py-1.5 text-sm rounded-md bg-[#2dd4bf] text-black">Push to cloud</button>
-              <button onClick={async () => {
-                if (!isCloudConfigured()) { setImportStatus("Cloud not configured."); return; }
-                try {
-                  const remote = await cloudPull();
-                  // load first remote project
-                  if (remote.length > 0) {
-                    const proj = remote[0];
-                    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
-                    const ctx = engineRef.current!.ctx;
-                    const newTracks = [];
-                    for (const pt of proj.tracks) newTracks.push(await projectTrackToTrack(pt, ctx, engineRef.current));
-                    setTracks(newTracks);
-                    setMaster(proj.master);
-                    setProjectName(proj.name);
-                    setProjectId(proj.id);
-                    setProjectsOpen(false);
-                    setImportStatus("Pulled from cloud.");
+            <div className="flex gap-1.5 mb-4 flex-wrap">
+              <button onClick={newProject} className="btn btn-sm">New</button>
+              <button onClick={saveCurrentProject} className="btn btn-sm btn-primary">Save current</button>
+              <button
+                onClick={async () => {
+                  if (!isCloudConfigured()) {
+                    notify("Cloud sync not configured.", "err");
+                    return;
                   }
-                } catch (e:any) { setImportStatus("Cloud pull failed: " + (e?.message ?? e)); }
-              }} className="px-3 py-1.5 text-sm rounded-md bg-white/5">Pull from cloud</button>
-              <button onClick={() => {
-                const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
-                const blob = exportProjectJSON(proj);
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a"); a.href = url; a.download = projectName + ".json"; a.click(); a.remove();
-              }} className="px-3 py-1.5 text-sm rounded-md bg-white/5">Export JSON</button>
+                  try {
+                    const id = projectId || Math.random().toString(36).slice(2, 10);
+                    const now = Date.now();
+                    const existing = projects.find((p) => p.id === id);
+                    const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
+                    await cloudPush(proj);
+                    notify("Pushed to cloud");
+                  } catch (e: any) {
+                    notify("Cloud push failed: " + (e?.message ?? e), "err");
+                  }
+                }}
+                className="btn btn-sm btn-accent"
+              >
+                Push to cloud
+              </button>
+              <button
+                onClick={async () => {
+                  if (!isCloudConfigured()) {
+                    notify("Cloud sync not configured.", "err");
+                    return;
+                  }
+                  try {
+                    const remote = await cloudPull();
+                    if (remote.length > 0) {
+                      const proj = remote[0];
+                      tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+                      const ctx = engineRef.current!.ctx;
+                      const newTracks: Track[] = [];
+                      for (const pt of proj.tracks) newTracks.push(await projectTrackToTrack(pt, ctx, engineRef.current));
+                      setTracks(newTracks);
+                      tracksRef.current = newTracks;
+                      setMaster(proj.master);
+                      setProjectName(proj.name);
+                      setProjectId(proj.id);
+                      setProjectsOpen(false);
+                      notify("Pulled from cloud");
+                    }
+                  } catch (e: any) {
+                    notify("Cloud pull failed: " + (e?.message ?? e), "err");
+                  }
+                }}
+                className="btn btn-sm"
+              >
+                Pull from cloud
+              </button>
+              <button
+                onClick={() => {
+                  const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+                  const blob = exportProjectJSON(proj);
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = projectName + ".json";
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+                className="btn btn-sm"
+              >
+                Export JSON
+              </button>
             </div>
-            <div className="max-h-64 overflow-y-auto scrollbar space-y-2">
-              {projects.length === 0 && <div className="text-[#8a90a2] text-sm">No saved projects.</div>}
+            <div className="max-h-72 overflow-y-auto scrollbar space-y-1.5">
+              {projects.length === 0 && <div className="text-[#8a90a2] text-sm py-6 text-center">No saved projects yet.</div>}
               {projects.map((p) => (
-                <div key={p.id} className="flex items-center gap-2 bg-[#0b0d12] rounded p-2 border border-white/10">
-                  <div className="flex-1">
-                    <div className="text-sm">{p.name}</div>
-                    <div className="text-xs text-[#8a90a2]">{new Date(p.updatedAt).toLocaleString()} · {p.tracks.length} tracks</div>
+                <div
+                  key={p.id}
+                  className={`flex items-center gap-2 rounded-lg p-2.5 border ${
+                    p.id === projectId ? "border-[#7c5cff]/40 bg-[#7c5cff]/8" : "border-white/8 bg-white/[0.02]"
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[12.5px] truncate">
+                      {p.name} {p.id === projectId && <span className="text-[10px] text-[#b9a6ff]">· open</span>}
+                    </div>
+                    <div className="text-[10px] text-[#7f879b]">
+                      {new Date(p.updatedAt).toLocaleString()} · {p.tracks.length} tracks
+                    </div>
                   </div>
-                  <button onClick={() => loadProjectById(p.id)} className="px-2 py-1 text-xs rounded bg-[#7c5cff]">Load</button>
-                  <button onClick={async () => { await deleteProject(p.id); await refreshProjects(); }} className="px-2 py-1 text-xs rounded bg-red-500/20 text-red-300">Del</button>
+                  <button onClick={() => loadProjectById(p.id)} className="btn btn-sm btn-primary">Open</button>
+                  <button
+                    onClick={async () => {
+                      await deleteProject(p.id);
+                      await refreshProjects();
+                    }}
+                    className="icon-btn hover:!text-[#ff8fa3]"
+                    aria-label="Delete project"
+                  >
+                    <IconX size={13} />
+                  </button>
                 </div>
               ))}
             </div>
           </div>
         </div>
       )}
-      {detailTrackId && (
+
+      {detailTrackId && tracks.find((t) => t.id === detailTrackId) && (
         <TrackDetail
           track={tracks.find((t) => t.id === detailTrackId)!}
           onUpdate={updateTrack}
           onClose={() => setDetailTrackId(null)}
+          onOpenFX={() => {
+            setDetailTrackId(null);
+            setTab("mixer");
+          }}
+          onToast={notify}
         />
       )}
+
+      {/* AI floating action */}
       <button
         onClick={aiSoundEngineer}
         disabled={aiEngineerBusy || tracks.length === 0}
-        className="fixed bottom-6 right-6 z-40 px-4 py-3 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-bold shadow-lg disabled:opacity-50"
-        title="AI Sound Engineer"
+        className="fixed bottom-5 right-4 md:bottom-6 md:right-6 z-30 h-12 pl-4 pr-4 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold text-[12.5px] shadow-[0_12px_40px_-10px_rgba(124,92,255,0.9)] disabled:opacity-40 flex items-center gap-2 hover:brightness-110 transition"
+        title="AI Sound Engineer — mix & master this session"
       >
-        {aiEngineerBusy ? "…" : "🎛 AI Engineer"}
+        {aiEngineerBusy ? (
+          <span className="w-4 h-4 rounded-full border-2 border-black/25 border-t-black animate-spin" />
+        ) : (
+          <IconSparkles size={16} />
+        )}
+        <span className="hidden sm:inline">{aiEngineerBusy ? "Engineering…" : "AI Engineer"}</span>
       </button>
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl text-[12px] font-medium shadow-2xl border animate-slide-up max-w-[90vw] text-center ${
+            toast.kind === "err"
+              ? "bg-[#2a1118] border-[#ff5c7a]/40 text-[#ffb3c0]"
+              : "bg-[#0f1a18] border-[#2dd4bf]/35 text-[#8ff5e4]"
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );

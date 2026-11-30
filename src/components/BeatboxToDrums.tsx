@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Track } from "@/lib/audio/engine";
 import { detectDrums, renderDrums, type DrumHit } from "@/lib/audio/drums";
 import { audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
+import { saveAsset } from "@/lib/storage/assets";
 
 export function BeatboxToDrums({ tracks }: { tracks: Track[] }) {
   const [selectedId, setSelectedId] = useState<string | null>(tracks[0]?.id ?? null);
@@ -26,6 +27,18 @@ export function BeatboxToDrums({ tracks }: { tracks: Track[] }) {
         setBusy(false);
       }
     }, 10);
+  };
+
+  const saveAsAsset = async () => {
+    if (hits.length === 0) return;
+    await saveAsset({
+      id: Math.random().toString(36).slice(2, 10),
+      name: `Drum pattern · ${hits.length} hits`,
+      type: "drums",
+      data: hits,
+      createdAt: Date.now(),
+    });
+    setStatus("Saved to Assets — insert it into any project from the Assets tab.");
   };
 
   const exportWav = async () => {
@@ -68,6 +81,13 @@ export function BeatboxToDrums({ tracks }: { tracks: Track[] }) {
           className="px-4 py-2 rounded-md bg-[#2dd4bf] text-black text-sm disabled:opacity-50"
         >
           Export drum WAV
+        </button>
+        <button
+          onClick={saveAsAsset}
+          disabled={hits.length === 0}
+          className="px-4 py-2 rounded-md bg-[#7c5cff] text-sm disabled:opacity-50"
+        >
+          Save as asset
         </button>
       </div>
       {hits.length > 0 && (

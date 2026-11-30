@@ -6,6 +6,10 @@ export type Track = {
   name: string;
   kind: TrackKind;
   playing: boolean;
+  /** non-destructive trim: seconds into the buffer where the clip starts */
+  offset: number;
+  /** absolute end (seconds) of the clip inside the buffer, null = full length */
+  trimEnd: number | null;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1
@@ -67,6 +71,8 @@ export class AudioEngine {
   masterGain: GainNode;
   masterAnalyser: AnalyserNode;
   trackNodes = new Map<string, { gain: GainNode; pan: StereoPannerNode; eq: BiquadFilterNode[]; comp: DynamicsCompressorNode; reverbGain?: GainNode; delayGain?: GainNode; delay?: DelayNode; delayFb?: GainNode; dry?: GainNode; chorusGain?: GainNode; sat?: WaveShaperNode; limiter?: DynamicsCompressorNode; sidechainGain?: GainNode; analyser?: AnalyserNode }>();
+  sources = new Map<string, AudioBufferSourceNode>();
+  private meterBuf: Uint8Array<ArrayBuffer> | null = null;
 
   constructor() {
     this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)({
@@ -209,7 +215,7 @@ export class AudioEngine {
   updateTrack(t: Track) {
     const n = this.trackNodes.get(t.id);
     if (!n) return;
-    n.gain.gain.setTargetAtTime(t.mute ? 0 : t.gain, this.ctx.currentTime, 0.01);
+    n.gain.gain.setTargetAtTime(t.mute || t.playing === false ? 0 : t.gain, this.ctx.currentTime, 0.015);
     n.pan.pan.setTargetAtTime(t.pan, this.ctx.currentTime, 0.01);
     n.eq[0].gain.setTargetAtTime(t.eqLow, this.ctx.currentTime, 0.01);
     n.eq[1].gain.setTargetAtTime(t.eqMid, this.ctx.currentTime, 0.01);
@@ -224,11 +230,87 @@ export class AudioEngine {
   }
 
   removeTrack(id: string) {
+    this.stopTrack(id);
     const n = this.trackNodes.get(id);
     if (n) {
       n.gain.disconnect();
       this.trackNodes.delete(id);
     }
+  }
+
+  /** Apply mute / solo / per-track play state across the whole session. */
+  applyMix(tracks: Track[]) {
+    const anySolo = tracks.some((t) => t.solo);
+    const now = this.ctx.currentTime;
+    tracks.forEach((t) => {
+      const n = this.trackNodes.get(t.id);
+      if (!n) return;
+      const audible = !t.mute && t.playing !== false && (!anySolo || t.solo);
+      n.gain.gain.setTargetAtTime(audible ? t.gain : 0, now, 0.02);
+    });
+  }
+
+  playTrack(track: Track, when: number, offset = 0, duration?: number): AudioBufferSourceNode | null {
+    if (!track.buffer) return null;
+    this.stopTrack(track.id);
+    let entry = this.trackNodes.get(track.id);
+    if (!entry) {
+      this.createTrackGraph(track);
+      entry = this.trackNodes.get(track.id)!;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = track.buffer;
+    src.connect(entry.eq[0]);
+    const safeOffset = Math.max(0, Math.min(offset, Math.max(0, track.buffer.duration - 0.005)));
+    if (duration && duration > 0) src.start(when, safeOffset, duration);
+    else src.start(when, safeOffset);
+    this.sources.set(track.id, src);
+    src.onended = () => {
+      if (this.sources.get(track.id) === src) this.sources.delete(track.id);
+    };
+    return src;
+  }
+
+  stopTrack(id: string) {
+    const s = this.sources.get(id);
+    if (s) {
+      try {
+        s.stop();
+      } catch {}
+      this.sources.delete(id);
+    }
+  }
+
+  stopAllSources() {
+    for (const id of Array.from(this.sources.keys())) this.stopTrack(id);
+  }
+
+  /** 0..1 peak level of the master bus. */
+  getMasterLevel(): number {
+    const a = this.masterAnalyser;
+    if (!this.meterBuf || this.meterBuf.length !== a.fftSize) this.meterBuf = new Uint8Array(a.fftSize) as Uint8Array<ArrayBuffer>;
+    a.getByteTimeDomainData(this.meterBuf);
+    let peak = 0;
+    for (let i = 0; i < this.meterBuf.length; i++) {
+      const v = Math.abs((this.meterBuf[i] - 128) / 128);
+      if (v > peak) peak = v;
+    }
+    return peak;
+  }
+
+  /** 0..1 peak level for a track (from its post-fader analyser). */
+  getTrackLevel(id: string): number {
+    const n = this.trackNodes.get(id);
+    if (!n?.analyser) return 0;
+    const a = n.analyser;
+    if (!this.meterBuf || this.meterBuf.length !== a.fftSize) this.meterBuf = new Uint8Array(a.fftSize) as Uint8Array<ArrayBuffer>;
+    a.getByteTimeDomainData(this.meterBuf);
+    let peak = 0;
+    for (let i = 0; i < this.meterBuf.length; i++) {
+      const v = Math.abs((this.meterBuf[i] - 128) / 128);
+      if (v > peak) peak = v;
+    }
+    return peak;
   }
 
   // Play a single buffer through a track graph, returns source

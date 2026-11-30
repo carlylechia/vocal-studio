@@ -4,6 +4,7 @@ import type { Note } from "@/lib/audio/pitch";
 import { renderSynth, playSynthLive, notesToMidi } from "@/lib/audio/synth";
 import { audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
 import { getEngine } from "@/lib/audio/engine";
+import { saveAsset } from "@/lib/storage/assets";
 
 const MIN_MIDI = 48;
 const MAX_MIDI = 84;
@@ -15,6 +16,7 @@ export function PianoRoll() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [dragging, setDragging] = useState<{ idx: number; offsetX: number; offsetY: number } | null>(null);
   const [duration, setDuration] = useState(8);
+  const [assetStatus, setAssetStatus] = useState("");
   const stopRef = useRef<(() => void) | null>(null);
 
   const pitchToY = (midi: number) => (MAX_MIDI - midi) * PX_PER_NOTE;
@@ -138,6 +140,17 @@ export function PianoRoll() {
     const buf = await renderSynth(notes);
     downloadBlob(audioBufferToWav(buf), "piano-roll.wav");
   };
+  const saveAsAsset = async () => {
+    if (notes.length === 0) return;
+    await saveAsset({
+      id: Math.random().toString(36).slice(2, 10),
+      name: `Piano roll · ${notes.length} notes`,
+      type: "midi",
+      data: notes,
+      createdAt: Date.now(),
+    });
+    setAssetStatus("Saved to Assets — insert it into any project from the Assets tab.");
+  };
 
   return (
     <div className="max-w-5xl space-y-4">
@@ -152,6 +165,7 @@ export function PianoRoll() {
         <button onClick={stop} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">Stop</button>
         <button onClick={exportMidi} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">Export MIDI</button>
         <button onClick={exportWav} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">Export WAV</button>
+        <button onClick={saveAsAsset} className="px-3 py-1.5 rounded-md bg-[#7c5cff] text-sm">Save as asset</button>
         <button onClick={() => setNotes([])} className="px-3 py-1.5 rounded-md bg-red-500/20 text-red-300 text-sm">Clear</button>
       </div>
       <div className="overflow-auto scrollbar border border-white/5 rounded-lg bg-[#0b0d12]">
@@ -164,7 +178,7 @@ export function PianoRoll() {
           style={{ cursor: "crosshair" }}
         />
       </div>
-      <div className="text-xs text-[#8a90a2]">{notes.length} notes</div>
+      <div className="text-xs text-[#8a90a2]">{notes.length} notes {assetStatus && <span className="text-[#5eead4]">· {assetStatus}</span>}</div>
     </div>
   );
 }

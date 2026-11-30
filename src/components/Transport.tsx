@@ -1,56 +1,232 @@
 "use client";
+import { useRef } from "react";
+import { MasterMeter } from "./LevelMeter";
+import {
+  IconPlay,
+  IconPause,
+  IconStop,
+  IconRecord,
+  IconMic,
+  IconUpload,
+  IconPlus,
+  IconHeadphones,
+} from "./icons";
+
+function fmt(t: number) {
+  if (!Number.isFinite(t) || t < 0) t = 0;
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t % 60);
+  const d = Math.floor((t % 1) * 10);
+  return `${m}:${String(s).padStart(2, "0")}.${d}`;
+}
 
 export function Transport({
-  isRecording,
   isPlaying,
-  level,
+  isRecording,
+  isPaused,
   playhead,
-  onRecord,
+  duration,
+  inputLevel,
+  recordTargetName,
+  importBusy,
+  recordWithBacking,
   onPlay,
+  onPause,
   onStop,
-  trackCount,
+  onRecord,
+  onPauseRecord,
+  onResumeRecord,
+  onStopRecord,
+  onImport,
+  onAddTrack,
+  onToggleBacking,
+  onSeek,
 }: {
-  isRecording: boolean;
   isPlaying: boolean;
-  level: number;
+  isRecording: boolean;
+  isPaused: boolean;
   playhead: number;
-  onRecord: () => void;
+  duration: number;
+  inputLevel: number;
+  recordTargetName?: string | null;
+  importBusy: boolean;
+  recordWithBacking: boolean;
   onPlay: () => void;
+  onPause: () => void;
   onStop: () => void;
-  trackCount: number;
+  onRecord: () => void;
+  onPauseRecord: () => void;
+  onResumeRecord: () => void;
+  onStopRecord: () => void;
+  onImport: () => void;
+  onAddTrack: () => void;
+  onToggleBacking: () => void;
+  onSeek: (sec: number) => void;
 }) {
+  const scrubRef = useRef<HTMLDivElement>(null);
+  const pct = duration > 0 ? Math.min(100, (playhead / duration) * 100) : 0;
+
+  const seekFromEvent = (clientX: number) => {
+    const el = scrubRef.current;
+    if (!el || duration <= 0) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    onSeek(ratio * duration);
+  };
+
   return (
-    <div className="flex items-center gap-4 px-6 py-3 border-b border-white/5 bg-[#0d1017]">
-      <button
-        onClick={onRecord}
-        className={`w-11 h-11 rounded-full flex items-center justify-center text-white font-bold transition ${
-          isRecording ? "bg-red-500 animate-pulse" : "bg-red-600 hover:bg-red-500"
-        }`}
-        title="Record"
-      >
-        ●
-      </button>
-      <button
-        onClick={isPlaying ? onStop : onPlay}
-        className="w-11 h-11 rounded-full bg-[#7c5cff] hover:bg-[#6a4df0] flex items-center justify-center text-white font-bold"
-        title={isPlaying ? "Stop" : "Play"}
-      >
-        {isPlaying ? "■" : "▶"}
-      </button>
-      <div className="flex-1">
-        <div className="h-2 bg-[#1b2030] rounded-full overflow-hidden">
+    <div className="border-b border-white/5 bg-[#0a0c11]/80 backdrop-blur">
+      <div className="flex items-center gap-2 md:gap-3 px-3 md:px-5 py-2.5 flex-wrap md:flex-nowrap">
+        {/* transport cluster */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={isPlaying ? onPause : onPlay}
+            className={`h-10 w-10 rounded-full flex items-center justify-center transition ${
+              isPlaying
+                ? "bg-[#2dd4bf] text-black shadow-[0_0_22px_-4px_rgba(45,212,191,0.8)]"
+                : "bg-gradient-to-br from-[#8b6dff] to-[#6d4df6] text-white shadow-[0_0_22px_-6px_rgba(124,92,255,0.9)] hover:brightness-110"
+            }`}
+            title={isPlaying ? "Pause (space)" : "Play (space)"}
+            aria-label={isPlaying ? "Pause" : "Play"}
+          >
+            {isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
+          </button>
+
+          <button
+            onClick={onStop}
+            className="h-10 w-10 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 flex items-center justify-center text-[#c8cee0] transition"
+            title="Stop and return to start"
+            aria-label="Stop"
+          >
+            <IconStop size={14} />
+          </button>
+
+          <div className="w-px h-7 bg-white/10 mx-0.5" />
+
+          {!isRecording ? (
+            <button
+              onClick={onRecord}
+              className="h-10 pl-3 pr-3.5 rounded-full bg-[#ff5c7a]/15 hover:bg-[#ff5c7a]/25 border border-[#ff5c7a]/35 text-[#ff8fa3] flex items-center gap-1.5 font-semibold text-xs transition"
+              title="Start recording"
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-[#ff5c7a]" />
+              Record
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={isPaused ? onResumeRecord : onPauseRecord}
+                className="h-9 px-3 rounded-full bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25 border border-[#f59e0b]/35 text-[#fbbf24] flex items-center gap-1.5 font-semibold text-xs"
+              >
+                {isPaused ? <IconPlay size={12} /> : <IconPause size={12} />}
+                {isPaused ? "Resume" : "Pause"}
+              </button>
+              <button
+                onClick={onStopRecord}
+                className="h-9 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-white flex items-center gap-1.5 font-semibold text-xs"
+              >
+                <IconStop size={11} /> Stop
+              </button>
+              <span className="flex items-center gap-1.5 text-[11px] text-[#ff8fa3] tabular px-1.5">
+                <span className={`w-2 h-2 rounded-full bg-[#ff5c7a] ${isPaused ? "opacity-40" : "rec-pulse"}`} />
+                {fmt(playhead)}
+                <span className="text-[#8a90a2] hidden sm:inline truncate max-w-[120px]">
+                  {recordTargetName ? `→ ${recordTargetName}` : "input"}
+                </span>
+              </span>
+            </div>
+          )}
+
+          <button
+            onClick={onToggleBacking}
+            className={`h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border transition ${
+              recordWithBacking
+                ? "bg-[#2dd4bf]/10 border-[#2dd4bf]/30 text-[#5eead4]"
+                : "bg-white/[0.03] border-white/10 text-[#6f778b]"
+            }`}
+            title="Play the other tracks while recording"
+          >
+            <IconHeadphones size={12} />
+            <span className="hidden lg:inline">Backing</span>
+          </button>
+        </div>
+
+        {/* time + scrub */}
+        <div className="flex-1 min-w-[150px] order-last md:order-none basis-full md:basis-auto">
+          <div className="flex items-center justify-between text-[10px] text-[#6f778b] tabular mb-1">
+            <span className="text-[#c8cee0]">{fmt(playhead)}</span>
+            <span>{fmt(duration)}</span>
+          </div>
           <div
-            className="h-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] transition-all"
-            style={{ width: `${Math.min(100, level * 400)}%` }}
-          />
+            ref={scrubRef}
+            className="relative h-4 cursor-pointer group"
+            onPointerDown={(e) => {
+              try {
+                (e.target as Element).setPointerCapture?.(e.pointerId);
+              } catch {}
+              seekFromEvent(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons === 1) seekFromEvent(e.clientX);
+            }}
+            role="slider"
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(playhead)}
+            tabIndex={0}
+          >
+            <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-white/[0.08]" />
+            <div
+              className="absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf]"
+              style={{ width: `${pct}%` }}
+            />
+            <div
+              className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-white shadow opacity-0 group-hover:opacity-100 transition"
+              style={{ left: `calc(${pct}% - 5px)` }}
+            />
+          </div>
         </div>
-        <div className="text-xs text-[#8a90a2] mt-1">
-          {isRecording ? "Recording… speak/sing/beatbox into your mic" : `Playhead: ${playhead.toFixed(2)}s · ${trackCount} track(s)`}
+
+        {/* right cluster */}
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto md:ml-0">
+          <div className="hidden xl:flex items-center gap-2 mr-1">
+            <span className="text-[9px] uppercase tracking-wider text-[#5f6779]">Out</span>
+            <MasterMeter />
+          </div>
+          <button
+            onClick={onImport}
+            disabled={importBusy}
+            className="btn !h-9"
+            title="Import audio or video (mp3, wav, mp4, mov…)"
+          >
+            {importBusy ? (
+              <span className="w-3.5 h-3.5 rounded-full border-2 border-[#7c5cff]/30 border-t-[#7c5cff] animate-spin" />
+            ) : (
+              <IconUpload size={14} />
+            )}
+            <span className="hidden sm:inline">{importBusy ? "Importing…" : "Import"}</span>
+          </button>
+          <button onClick={onAddTrack} className="btn !h-9" title="Add a track">
+            <IconPlus size={14} />
+            <span className="hidden sm:inline">Track</span>
+          </button>
         </div>
       </div>
-      <div className="text-xs text-[#8a90a2]">
-        Input level: {(level * 100).toFixed(0)}%
-      </div>
+
+      {isRecording && (
+        <div className="flex items-center gap-2 px-4 pb-2">
+          <div className="h-1 flex-1 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#3ddc97] to-[#f59e0b] transition-all"
+              style={{ width: `${Math.min(100, inputLevel * 130)}%` }}
+            />
+          </div>
+          <span className="text-[10px] text-[#8a90a2] tabular w-16 text-right">
+            In {(inputLevel * 100).toFixed(0)}%
+          </span>
+        </div>
+      )}
     </div>
   );
 }
