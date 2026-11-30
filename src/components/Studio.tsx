@@ -134,19 +134,16 @@ export default function Studio() {
           prev.map((t) => {
             if (t.id !== target) return t;
             const next = { ...t, buffer: buf, kind: "vocal" as const, offset: 0, trimEnd: null };
-            if (t.buffer) {
-              // reuse graph
-            } else {
-              eng.createTrackGraph(next);
-            }
+            if (!t.buffer) eng.createTrackGraph(next);
             eng.updateTrack(next);
             return next;
           })
         );
       } else {
+        const prev = tracksRef.current;
         const t: Track = {
           id: newId(),
-          name: `Take ${tracks.length + 1}`,
+          name: `Take ${prev.length + 1}`,
           kind: "vocal",
           playing: true,
           buffer: buf,
@@ -165,17 +162,20 @@ export default function Studio() {
           chorusRate: 0.8,
           chorusDepth: 0.003,
           saturation: 0,
-        limiterThreshold: -1,
-        sidechain: false,
-        sidechainAmount: 0.8,
-        sidechainTrigger: "mix",
+          limiterThreshold: -1,
+          sidechain: false,
+          sidechainAmount: 0.8,
+          sidechainTrigger: "mix",
           offset: 0,
           trimEnd: null,
           recordedAt: Date.now(),
-          color: COLORS[tracks.length % COLORS.length],
+          color: COLORS[prev.length % COLORS.length],
         };
-        setTracks((prev) => [...prev, t]);
+        const next = [...prev, t];
+        tracksRef.current = next;
+        setTracks(next);
         eng.createTrackGraph(t);
+        eng.applyMix(next);
       }
       setIsRecording(false);
       setIsPaused(false);
