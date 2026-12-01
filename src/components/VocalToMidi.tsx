@@ -1,11 +1,12 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Track } from "@/lib/audio/engine";
 import { detectPitch, midiToName, type Note } from "@/lib/audio/pitch";
 import { detectWithBasicPitch } from "@/lib/audio/basicPitch";
 import { renderSynth, playSynthLive, notesToMidi, DEFAULT_SYNTH } from "@/lib/audio/synth";
 import { audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
 import { getEngine } from "@/lib/audio/engine";
+import { hasKey, loadKeys, replicatePredict, hfInfer } from "@/lib/ai/keys";
 
 export function VocalToMidi({ tracks }: { tracks: Track[] }) {
   const [selectedId, setSelectedId] = useState<string | null>(tracks[0]?.id ?? null);
@@ -15,6 +16,20 @@ export function VocalToMidi({ tracks }: { tracks: Track[] }) {
   const [synthType, setSynthType] = useState<OscillatorType>("sawtooth");
   const [method, setMethod] = useState<"basic" | "yin">("basic");
   const stopRef = { current: null as null | (() => void) };
+  const [sendStatus, setSendStatus] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [timbreProvider, setTimbreProvider] = useState<"replicate" | "huggingface">("replicate");
+  const [modelId, setModelId] = useState("");
+  const [timbreStatus, setTimbreStatus] = useState("");
+  const [timbreBusy, setTimbreBusy] = useState(false);
+
+  useEffect(() => {
+    try { setConsent(localStorage.getItem("vocal-studio:timbre-consent") === "1"); } catch {}
+  }, []);
+  const setConsentPersist = (v: boolean) => {
+    setConsent(v);
+    try { localStorage.setItem("vocal-studio:timbre-consent", v ? "1" : "0"); } catch {}
+  };
 
   const convert = async () => {
     const t = tracks.find((x) => x.id === selectedId);
@@ -64,6 +79,58 @@ export function VocalToMidi({ tracks }: { tracks: Track[] }) {
     const buf = await renderSynth(notes, { ...DEFAULT_SYNTH, waveform: synthType });
     downloadBlob(audioBufferToWav(buf), "vocal-synth.wav");
     setStatus("Synth WAV downloaded.");
+  };
+
+  const sendToPianoRoll = () => {
+    if (notes.length === 0) return;
+    try {
+      localStorage.setItem("piano-roll:import", JSON.stringify(notes));
+      setSendStatus("Sent. Open the Piano Roll tab and click 'Import from Vocal→MIDI'.");
+    } catch (e: any) {
+      setSendStatus("Failed: " + (e?.message ?? e));
+    }
+  };
+
+  const convertTimbre = async () => {
+    const t = tracks.find((x) => x.id === selectedId);
+    if (!t?.buffer) return;
+    if (!consent) { setTimbreStatus("Explicit consent required before sending audio."); return; }
+    setTimbreBusy(true);
+    setTimbreStatus("Preparing audio…");
+    try {
+      const wav = audioBufferToWav(t.buffer);
+      const arr = await wav.arrayBuffer();
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(arr)));
+      const dataUri = `data:audio/wav;base64,${b64}`;
+      let output: any;
+      if (timbreProvider === "replicate") {
+        output = await replicatePredict(
+          modelId.trim(),
+          { audio: dataUri },
+          (s) => setTimbreStatus(`Replicate: ${s}`)
+        );
+      } else {
+        const blob = new Blob([arr], { type: "audio/wav" });
+        output = await hfInfer(modelId.trim(), blob, (s) => setTimbreStatus(`HF: ${s}`));
+      }
+      // output may be a URL or array of URLs
+      const url = Array.isArray(output) ? output[0] : output;
+      if (typeof url === "string" && url.startsWith("http")) {
+        const r = await fetch(url);
+        const blob = await r.blob();
+        downloadBlob(blob, "voice-timbre.wav");
+        setTimbreStatus("Converted audio downloaded.");
+      } else if (output instanceof Blob) {
+        downloadBlob(output, "voice-timbre.wav");
+        setTimbreStatus("Converted audio downloaded.");
+      } else {
+        setTimbreStatus("Result: " + JSON.stringify(output).slice(0, 300));
+      }
+    } catch (e: any) {
+      setTimbreStatus("Error: " + (e?.message ?? e));
+    } finally {
+      setTimbreBusy(false);
+    }
   };
 
   return (
@@ -125,6 +192,9 @@ export function VocalToMidi({ tracks }: { tracks: Track[] }) {
             <button onClick={exportWav} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">
               Export synth WAV
             </button>
+            <button onClick={sendToPianoRoll} className="px-3 py-1.5 rounded-md bg-[#7c5cff] text-sm">
+              Send to Piano Roll
+            </button>
           </div>
           <div className="max-h-64 overflow-y-auto scrollbar bg-[#141821] rounded-lg p-3 border border-white/5">
             <table className="w-full text-xs">
@@ -151,6 +221,45 @@ export function VocalToMidi({ tracks }: { tracks: Track[] }) {
         </>
       )}
       <div className="text-sm text-[#8a90a2]">{status}</div>
+      {sendStatus && <div className="text-xs text-[#5eead4]">{sendStatus}</div>}
+
+      <div className="bg-[#141821] rounded-lg p-4 border border-white/5 space-y-2">
+        <div className="text-sm font-medium">Voice → Instrument (timbre conversion)</div>
+        <p className="text-xs text-[#8a90a2]">
+          Converts your vocal take into another instrument timbre via a third-party model. Your audio leaves this device. Gated behind explicit consent.
+        </p>
+        <label className="flex items-start gap-2 text-xs">
+          <input type="checkbox" checked={consent} onChange={(e) => setConsentPersist(e.target.checked)} className="mt-0.5" />
+          <span>I consent to sending my vocal audio to the selected provider for timbre conversion.</span>
+        </label>
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={timbreProvider}
+            onChange={(e) => setTimbreProvider(e.target.value as any)}
+            className="bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-sm"
+          >
+            <option value="replicate">Replicate</option>
+            <option value="huggingface">Hugging Face</option>
+          </select>
+          <input
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            placeholder={timbreProvider === "replicate" ? "replicate model version id" : "hf model id"}
+            className="flex-1 min-w-[220px] bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-sm"
+          />
+          <button
+            onClick={convertTimbre}
+            disabled={timbreBusy || !consent || !modelId.trim() || !selectedId}
+            className="px-4 py-2 rounded-md bg-[#7c5cff] hover:bg-[#6a4df0] disabled:opacity-50 text-sm"
+          >
+            {timbreBusy ? "Working…" : "Convert timbre"}
+          </button>
+        </div>
+        <div className="text-xs text-[#8a90a2]">
+          Keys: {timbreProvider === "replicate" ? (hasKey("replicate") ? "✓ Replicate" : "✗ Replicate (add in Settings)") : (hasKey("huggingface") ? "✓ HF" : "✗ HF (add in Settings)")}
+        </div>
+        {timbreStatus && <div className="text-xs text-[#5eead4]">{timbreStatus}</div>}
+      </div>
     </div>
   );
 }

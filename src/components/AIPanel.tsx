@@ -72,7 +72,7 @@ export function AIPanel({ tracks }: { tracks: Track[] }) {
       <div className="bg-[#141821] rounded-lg p-4 border border-white/5">
         <div className="text-sm font-medium mb-1">Vocal → Instrument (Phase 2)</div>
         <p className="text-xs text-[#8a90a2]">
-          Coming next: Basic Pitch (in-browser, free) converts your vocal to MIDI, rendered through a synth. Beatbox-to-drums via your Replicate/HF key. Voice-to-instrument timbre conversion is gated behind explicit consent.
+          Available now: Basic Pitch (in-browser) converts your vocal to MIDI, rendered through a synth (Vocal → MIDI tab). Send results to the Piano Roll to test/edit before committing. Beatbox → Drums runs locally (Beatbox → Drums tab). Voice-to-instrument timbre conversion is gated behind explicit consent in the Vocal → MIDI tab.
         </p>
       </div>
 

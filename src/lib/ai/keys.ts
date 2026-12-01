@@ -60,7 +60,59 @@ export async function chatComplete(
   throw new Error("Provider not implemented for chat");
 }
 
-// Vocal coach tips: rule-based + optional LLM enhancement.
+// Run a Replicate prediction (model version id) with polling. Returns the output.
+export async function replicatePredict(
+  version: string,
+  input: Record<string, any>,
+  onProgress?: (status: string) => void
+): Promise<any> {
+  const keys = loadKeys();
+  const key = keys.replicate;
+  if (!key) throw new Error("No Replicate API token. Add it in Settings.");
+  if (!version) throw new Error("No model version id provided.");
+
+  const create = await fetch("https://api.replicate.com/v1/predictions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ version, input }),
+  });
+  if (!create.ok) throw new Error(await create.text());
+  let pred = await create.json();
+  onProgress?.(pred.status ?? "starting");
+
+  const getUrl = pred.urls?.get;
+  if (!getUrl) throw new Error("No poll URL returned.");
+
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (pred.status !== "succeeded" && pred.status !== "failed" && pred.status !== "canceled") {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for Replicate.");
+    await new Promise((r) => setTimeout(r, 2000));
+    const r = await fetch(getUrl, { headers: { Authorization: `Bearer ${key}` } });
+    if (!r.ok) throw new Error(await r.text());
+    pred = await r.json();
+    onProgress?.(pred.status ?? "processing");
+  }
+  if (pred.status !== "succeeded") throw new Error(pred.error ?? "Prediction failed.");
+  return pred.output;
+}
+
+// Run a Hugging Face inference request (audio-in -> audio-out or JSON).
+export async function hfInfer(model: string, body: Blob | any, onProgress?: (s: string) => void): Promise<any> {
+  const keys = loadKeys();
+  const key = keys.huggingface;
+  if (!key) throw new Error("No Hugging Face token. Add it in Settings.");
+  if (!model) throw new Error("No HF model id provided.");
+  onProgress?.("requesting");
+  const res = await fetch(`https://api-inference.huggingface.co/models/${model}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": body instanceof Blob ? body.type || "audio/wav" : "application/json" },
+    body: body instanceof Blob ? body : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  const ct = res.headers.get("content-type") || "";
+  if (ct.startsWith("audio/")) return await res.blob();
+  return await res.json();
+}
 export async function coachTips(context: string): Promise<string[]> {
   const tips: string[] = [];
   if (!context) return tips;
