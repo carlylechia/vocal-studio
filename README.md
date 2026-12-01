@@ -53,16 +53,30 @@ Tauri builds a static export of the Next.js app (`TAURI=1`), so MP3 encoding sti
 ## Comping lanes
 In Acapella tab, each take is a lane with zoomable waveform, per-take offset/level, and a comp region (start/end) so you can include only the best section of each take before blending.
 
-## Cloud sync (optional)
-Uses Supabase. Create a table:
+## Cloud sync (optional, Supabase)
+Persist projects across devices/browsers. Local-first: if not configured, everything stays in IndexedDB.
 
-```sql
-create table projects (
-  id text primary key,
-  name text,
-  data jsonb,
-  updated_at timestamptz
-);
-```
+**Steps (current Supabase dashboard):**
+1. Create a free project at https://supabase.com → New project. Wait for it to finish provisioning.
+2. In the project, go to **Project Settings → API** (or **Data API**). Copy:
+   - **Project URL** (e.g. `https://xxxx.supabase.co`)
+   - **anon / public key** (the `sb_publishable_...` or `eyJ...` key — NOT the service_role key).
+3. Open **SQL Editor → New query**, paste and run:
+   ```sql
+   create table if not exists public.projects (
+     id text primary key,
+     name text,
+     data jsonb not null,
+     updated_at timestamptz default now()
+   );
+   alter table public.projects enable row level security;
+   create policy "anon all" on public.projects
+     for all to anon using (true) with check (true);
+   ```
+4. In the app, open **Settings** (gear icon), paste the URL + anon key, set table name to `projects`, enable **Auto-sync on save**, click **Save**, then **Test connection** (should say "Connected").
+5. Use **Push to cloud / Pull from cloud** in the Projects modal, or rely on auto-sync.
 
-Add your Supabase URL + anon key in Settings. Push/Pull projects from the Projects modal. Local-first: if not configured, everything stays in IndexedDB.
+**Notes:**
+- Settings (DB + AI keys) are saved in this browser's localStorage and remembered — you won't have to reconnect on this device.
+- The anon key is safe to expose in the browser; RLS policies control access. For a private single-user setup the policy above is fine. For shared/multi-user, replace with auth-based policies.
+- Audio is stored as WAV blobs inside `data`, so very large projects may exceed Supabase's row size limits; keep takes reasonable.

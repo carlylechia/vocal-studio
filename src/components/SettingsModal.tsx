@@ -1,11 +1,23 @@
 "use client";
 import { useState } from "react";
 import { loadKeys, saveKeys, KeyStore } from "@/lib/ai/keys";
-import { loadCloudConfig, saveCloudConfig, type CloudConfig } from "@/lib/storage/cloud";
+import { loadCloudConfig, saveCloudConfig, type CloudConfig, cloudTest } from "@/lib/storage/cloud";
 
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [keys, setKeys] = useState<KeyStore>(() => loadKeys());
   const [cloud, setCloud] = useState<CloudConfig>(() => loadCloudConfig());
+  const [testStatus, setTestStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  const runTest = async () => {
+    setTesting(true);
+    setTestStatus(null);
+    // save first so test uses latest
+    saveCloudConfig(cloud);
+    const r = await cloudTest();
+    setTestStatus({ ok: r.ok, msg: r.message });
+    setTesting(false);
+  };
 
   if (!open) return null;
   const fields: { k: keyof KeyStore; label: string; placeholder: string }[] = [
@@ -43,10 +55,36 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         ))}
         <div className="mt-4 border-t border-white/10 pt-4">
           <div className="text-sm font-medium mb-2">Cloud sync (optional, Supabase)</div>
-          <p className="text-xs text-[#8a90a2] mb-2">Provide your Supabase project URL + anon key and a `projects` table (id, name, data jsonb, updated_at). Leave blank to stay local-only.</p>
+          <p className="text-xs text-[#8a90a2] mb-2">
+            Create a Supabase project → Settings → API for the URL + anon key. Run the SQL below once in the SQL editor, then paste here. Leave blank to stay local-only. Settings are saved in this browser.
+          </p>
+          <details className="text-xs text-[#8a90a2] mb-2">
+            <summary className="cursor-pointer text-[#b9a6ff]">Show setup SQL</summary>
+            <pre className="mt-1 bg-[#0b0d12] rounded p-2 overflow-x-auto text-[10px]">{`create table public.projects (
+  id text primary key,
+  name text,
+  data jsonb not null,
+  updated_at timestamptz default now()
+);
+alter table public.projects enable row level security;
+create policy "anon all" on public.projects
+  for all to anon using (true) with check (true);`}</pre>
+          </details>
           <input value={cloud.url} onChange={(e) => setCloud({ ...cloud, url: e.target.value })} placeholder="https://xxxx.supabase.co" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm mb-2" />
-          <input value={cloud.key} onChange={(e) => setCloud({ ...cloud, key: e.target.value })} placeholder="anon public key" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm mb-2" />
-          <input value={cloud.table} onChange={(e) => setCloud({ ...cloud, table: e.target.value })} placeholder="projects" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm" />
+          <input value={cloud.key} onChange={(e) => setCloud({ ...cloud, key: e.target.value })} placeholder="anon public key (sb_publishable_... or eyJ...)" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm mb-2" />
+          <input value={cloud.table} onChange={(e) => setCloud({ ...cloud, table: e.target.value })} placeholder="projects" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm mb-2" />
+          <label className="flex items-center gap-2 text-xs mb-2">
+            <input type="checkbox" checked={!!cloud.autoSync} onChange={(e) => setCloud({ ...cloud, autoSync: e.target.checked })} />
+            Auto-sync projects to cloud on save
+          </label>
+          <div className="flex items-center gap-2">
+            <button onClick={runTest} disabled={testing} className="px-3 py-1.5 text-sm rounded-md bg-white/5 disabled:opacity-50">
+              {testing ? "Testing…" : "Test connection"}
+            </button>
+            {testStatus && (
+              <span className={`text-xs ${testStatus.ok ? "text-[#5eead4]" : "text-[#ff8fa3]"}`}>{testStatus.msg}</span>
+            )}
+          </div>
         </div>
         <div className="flex justify-end gap-2 mt-4">
           <button onClick={onClose} className="px-3 py-1.5 text-sm rounded-md bg-white/5">

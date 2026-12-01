@@ -1,15 +1,16 @@
 "use client";
 
-export type CloudConfig = { url: string; key: string; table: string };
+export type CloudConfig = { url: string; key: string; table: string; autoSync?: boolean };
 
 const KEY = "vocal-studio:cloud";
 
 export function loadCloudConfig(): CloudConfig {
-  if (typeof window === "undefined") return { url: "", key: "", table: "projects" };
+  if (typeof window === "undefined") return { url: "", key: "", table: "projects", autoSync: false };
   try {
-    return JSON.parse(localStorage.getItem(KEY) || "{}") || { url: "", key: "", table: "projects" };
+    const parsed = JSON.parse(localStorage.getItem(KEY) || "{}") || {};
+    return { url: parsed.url || "", key: parsed.key || "", table: parsed.table || "projects", autoSync: !!parsed.autoSync };
   } catch {
-    return { url: "", key: "", table: "projects" };
+    return { url: "", key: "", table: "projects", autoSync: false };
   }
 }
 
@@ -55,6 +56,20 @@ export async function cloudPull(): Promise<any[]> {
   return rows.map((r: any) => r.data);
 }
 
+export async function cloudTest(): Promise<{ ok: boolean; message: string }> {
+  const c = loadCloudConfig();
+  if (!c.url || !c.key) return { ok: false, message: "URL and anon key required." };
+  const table = c.table || "projects";
+  const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}?select=id&limit=1`;
+  try {
+    const res = await fetch(url, { headers: { apikey: c.key, Authorization: `Bearer ${c.key}` } });
+    if (res.ok) return { ok: true, message: `Connected. ${table} table reachable.` };
+    const text = await res.text();
+    return { ok: false, message: `HTTP ${res.status}: ${text.slice(0, 200)}` };
+  } catch (e: any) {
+    return { ok: false, message: e?.message ?? String(e) };
+  }
+}
 export function exportProjectJSON(project: any): Blob {
   return new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
 }

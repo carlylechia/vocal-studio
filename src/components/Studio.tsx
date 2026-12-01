@@ -38,7 +38,7 @@ import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
-import { cloudPush, cloudPull, isCloudConfigured, exportProjectJSON } from "@/lib/storage/cloud";
+import { cloudPush, cloudPull, isCloudConfigured, exportProjectJSON, loadCloudConfig } from "@/lib/storage/cloud";
 import { SettingsModal } from "./SettingsModal";
 
 const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6", "#a78bfa"];
@@ -1072,6 +1072,13 @@ export default function Studio() {
     if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
     await refreshProjects();
     setImportStatus("Project saved.");
+    // Auto-sync to cloud if configured
+    try {
+      const cc = loadCloudConfig();
+      if (cc.url && cc.key && cc.autoSync) {
+        cloudPush(proj).then(() => notify("Auto-synced to cloud")).catch((e) => notify("Cloud sync failed: " + (e?.message ?? e), "err"));
+      }
+    } catch {}
   }, [projectId, projectName, master, tracks, projects, refreshProjects]);
 
   const loadProjectById = useCallback(async (id: string) => {
