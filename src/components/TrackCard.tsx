@@ -242,6 +242,13 @@ export function TrackCard({
     setSelection(null);
   };
 
+  // Is the current selection exactly the region this track is already looping?
+  const selectionLooped =
+    !!selection &&
+    !!track.loop &&
+    Math.abs((track.loopStart ?? offset) - selection.start) < 0.02 &&
+    Math.abs((track.loopEnd ?? end) - selection.end) < 0.02;
+
   return (
     <div
       className={`track-card group ${selected ? "selected" : ""} ${dragging ? "track-dragging" : ""} ${
@@ -519,7 +526,17 @@ export function TrackCard({
               <button className="btn btn-sm" onClick={() => applySelection("cut")}>Ripple delete</button>
               <button className="btn btn-sm" onClick={() => applySelection("silence")}>Cut (leave gap)</button>
               <button className="btn btn-sm" onClick={() => { if (selection) onSplitSelection(selection.start, selection.end); }}>Split selection</button>
-              <button className="btn btn-sm" onClick={() => { if (selection) onLoopSelection(selection.start, selection.end); }}>Loop selection</button>
+              <button
+                className={`btn btn-sm ${selectionLooped ? "btn-accent" : ""}`}
+                onClick={() => {
+                  if (!selection) return;
+                  if (selectionLooped) onUpdate({ loop: false });
+                  else onLoopSelection(selection.start, selection.end);
+                }}
+                title={selectionLooped ? "Turn off this loop" : "Loop the selected section"}
+              >
+                {selectionLooped ? "Unloop selection" : "Loop selection"}
+              </button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeIn")}>Fade in</button>
               <button className="btn btn-sm" onClick={() => applySelection("fadeOut")}>Fade out</button>
               <button className="btn btn-sm" onClick={() => applySelection("denoise")}>Denoise</button>
@@ -546,7 +563,8 @@ export function TrackCard({
                 className={`w-6 h-6 rounded text-[9px] font-bold transition ${
                   track.loop ? "bg-[#7c5cff]/25 text-[#b9a6ff] border border-[#7c5cff]/40" : "bg-white/5 text-[#8a90a2] hover:bg-white/10 border border-transparent"
                 }`}
-                title="Loop this track's region"
+                title={track.loop ? "Turn off this track's loop" : "Loop this track's region"}
+                aria-pressed={!!track.loop}
               >
                 ↻
               </button>

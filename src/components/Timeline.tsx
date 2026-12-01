@@ -351,7 +351,13 @@ export function Timeline({
                       <div className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/25 rounded-r" title="Trim end" />
                       {t.loop && (
                         <div
-                          className="absolute top-0 bottom-0 bg-white/20 border-x border-white/40 pointer-events-none"
+                          className="absolute top-0 bottom-0 bg-white/15 hover:bg-white/30 border-x border-white/50 cursor-pointer"
+                          title="Click to turn off this track's loop"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdate(t.id, { loop: false });
+                          }}
                           style={{
                             left: `${Math.max(0, Math.min(100, (((t.loopStart ?? off) - off) / len) * 100))}%`,
                             width: `${Math.max(0.5, Math.min(100, ((((t.loopEnd ?? end) - (t.loopStart ?? off)) / len) * 100)))}%`,

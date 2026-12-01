@@ -1302,14 +1302,14 @@ export default function Studio() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="h-dvh flex flex-col overflow-hidden">
       {/* ---------------------------------------------------------------- */}
       {/* Header                                                           */}
       {/* ---------------------------------------------------------------- */}
-      <header className="glass sticky top-0 z-40">
-        <div className="flex items-center gap-2 px-3 md:px-5 h-14">
+      <header className="glass shrink-0 z-40 pt-[env(safe-area-inset-top)]">
+        <div className="flex items-center gap-2 px-2.5 sm:px-3 md:px-5 h-14">
           <button
-            className="icon-btn md:hidden"
+            className="icon-btn md:hidden shrink-0"
             onClick={() => setMobileNav(true)}
             aria-label="Open menu"
           >
@@ -1333,7 +1333,7 @@ export default function Studio() {
           <input
             value={projectName}
             onChange={(e) => setProjectName(e.target.value)}
-            className="!bg-transparent !border-transparent hover:!border-white/10 focus:!border-[#7c5cff]/60 !px-2 !py-1 text-[13px] font-medium w-[130px] sm:w-[190px] rounded-md min-w-0"
+            className="!bg-transparent !border-transparent hover:!border-white/10 focus:!border-[#7c5cff]/60 !px-2 !py-1 text-[13px] font-medium w-[146px] sm:w-[190px] rounded-md min-w-0 shrink truncate"
             aria-label="Project name"
           />
 
@@ -1371,7 +1371,7 @@ export default function Studio() {
             <button
               onClick={aiSoundEngineer}
               disabled={aiEngineerBusy || tracks.length === 0}
-              className="btn btn-primary !h-9"
+              className="btn btn-primary !h-9 hidden sm:flex"
               title="One-click mix + master by the AI sound engineer"
             >
               {aiEngineerBusy ? (
@@ -1404,16 +1404,17 @@ export default function Studio() {
       </header>
 
       {aiEngineerStatus && (
-        <div className="px-4 py-1.5 text-[11px] text-[#5eead4] bg-[#2dd4bf]/5 border-b border-white/5 flex items-center gap-2">
-          <IconSparkles size={12} />
-          {aiEngineerStatus}
+        <div className="shrink-0 px-3 md:px-4 py-1.5 text-[11px] text-[#5eead4] bg-[#2dd4bf]/5 border-b border-white/5 flex items-center gap-2">
+          <IconSparkles size={12} className="shrink-0" />
+          <span className="truncate">{aiEngineerStatus}</span>
         </div>
       )}
 
       {/* ---------------------------------------------------------------- */}
-      {/* Transport                                                        */}
+      {/* Transport (pinned under the header so it stays reachable)         */}
       {/* ---------------------------------------------------------------- */}
-      <Transport
+      <div className="shrink-0 relative z-30">
+        <Transport
         isPlaying={isPlaying}
         isRecording={isRecording}
         isPaused={isPaused}
@@ -1454,6 +1455,7 @@ export default function Studio() {
           notify(`Marker added at ${t.toFixed(2)}s`);
         }}
       />
+      </div>
 
       <input
         ref={fileInputRef}
@@ -1477,7 +1479,7 @@ export default function Studio() {
       {/* Body                                                             */}
       {/* ---------------------------------------------------------------- */}
       <div
-        className="flex flex-1 min-h-0 relative"
+        className="flex flex-1 min-h-0 relative overflow-hidden"
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
       >
@@ -1488,16 +1490,16 @@ export default function Studio() {
         <aside
           className={`${
             mobileNav ? "flex" : "hidden"
-          } md:flex flex-col w-[232px] shrink-0 border-r border-white/5 bg-[#0a0c11]/95 md:bg-[#0a0c11]/60 fixed md:static inset-y-0 left-0 z-40 md:z-auto pt-14 md:pt-0`}
+          } md:flex flex-col w-[248px] md:w-[232px] shrink-0 border-r border-white/5 bg-[#0a0c11] md:bg-[#0a0c11]/60 fixed md:static inset-y-0 left-0 z-40 md:z-auto pt-[env(safe-area-inset-top)] md:pt-0 overflow-hidden`}
         >
-          <div className="flex items-center justify-between px-3 py-2 md:hidden border-b border-white/5">
-            <span className="text-[11px] uppercase tracking-wider text-[#6f778b]">Menu</span>
+          <div className="flex items-center justify-between px-3 h-14 md:hidden border-b border-white/5 shrink-0">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#8a90a2]">Menu</span>
             <button className="icon-btn" onClick={() => setMobileNav(false)} aria-label="Close menu">
               <IconX size={16} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto scrollbar px-2.5 py-3">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar px-2.5 py-3">
             {NAV.map((g) => (
               <div key={g.group} className="mb-4">
                 <div className="text-[9px] uppercase tracking-[0.16em] text-[#5f6779] px-2 mb-1.5">
@@ -1524,7 +1526,7 @@ export default function Studio() {
             </div>
           </div>
 
-          <div className="px-3 py-2.5 border-t border-white/5 text-[9.5px] text-[#5f6779] leading-relaxed">
+          <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t border-white/5 text-[9.5px] text-[#5f6779] leading-relaxed">
             <div className="flex items-center gap-1.5 mb-0.5">
               <IconSave size={11} /> Local-first · auto-saved
             </div>
@@ -1532,8 +1534,8 @@ export default function Studio() {
           </div>
         </aside>
 
-        <main className="flex-1 min-w-0 overflow-y-auto scrollbar">
-          <div className="max-w-5xl mx-auto px-3 md:px-5 py-3 md:py-4 pb-28">
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain scrollbar">
+          <div className="max-w-5xl mx-auto px-3 md:px-5 py-3 md:py-4 pb-[calc(7rem+env(safe-area-inset-bottom))]">
             {tab === "timeline" && (
               <Timeline
                 tracks={tracks}
@@ -1811,7 +1813,7 @@ export default function Studio() {
       <button
         onClick={aiSoundEngineer}
         disabled={aiEngineerBusy || tracks.length === 0}
-        className="fixed bottom-5 right-4 md:bottom-6 md:right-6 z-30 h-12 pl-4 pr-4 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold text-[12.5px] shadow-[0_12px_40px_-10px_rgba(124,92,255,0.9)] disabled:opacity-40 flex items-center gap-2 hover:brightness-110 transition"
+        className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-3 md:bottom-6 md:right-6 z-30 h-12 pl-4 pr-4 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold text-[12.5px] shadow-[0_12px_40px_-10px_rgba(124,92,255,0.9)] disabled:opacity-40 flex items-center gap-2 hover:brightness-110 transition"
         title="AI Sound Engineer — mix & master this session"
       >
         {aiEngineerBusy ? (
@@ -1825,7 +1827,7 @@ export default function Studio() {
       {/* Toast */}
       {toast && (
         <div
-          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl text-[12px] font-medium shadow-2xl border animate-slide-up max-w-[90vw] text-center ${
+          className={`fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl text-[12px] font-medium shadow-2xl border animate-slide-up max-w-[90vw] text-center ${
             toast.kind === "err"
               ? "bg-[#2a1118] border-[#ff5c7a]/40 text-[#ffb3c0]"
               : "bg-[#0f1a18] border-[#2dd4bf]/35 text-[#8ff5e4]"
