@@ -56,6 +56,16 @@ export type MasterSettings = {
   limiterThreshold: number; // dB
   outputGain: number; // dB
   targetLufs: number;
+  /** stereo width of the final master (1 = unchanged) */
+  width?: number;
+  /** analogue-style saturation amount 0..1 */
+  saturation?: number;
+  /** true-peak ceiling in dBTP (usually -1) */
+  ceiling?: number;
+  /** how assertive the mastering decision should be 0..1 */
+  intensity?: number;
+  /** last platform preset used by the engineer */
+  platform?: string;
   // transport / timing (optional, persisted with project)
   tempo?: number; // BPM
   markers?: { name: string; time: number }[];
@@ -77,6 +87,11 @@ export const DEFAULT_MASTER: MasterSettings = {
   limiterThreshold: -1,
   outputGain: 0,
   targetLufs: -14,
+  width: 1,
+  saturation: 0,
+  ceiling: -1,
+  intensity: 0.6,
+  platform: "spotify",
   tempo: 120,
   loopEnabled: false,
   loopStart: 0,

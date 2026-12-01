@@ -7,9 +7,9 @@ import {
   denoiseBuffer,
   normalizeBuffer,
   fadeBuffer,
-  makeInstrumentalBuffer,
   bufferPeakDb,
 } from "@/lib/audio/edit";
+import { DEFAULT_INSTRUMENTAL_OPTIONS, separateInstrumentalBuffer } from "@/lib/audio/instrumental";
 import { WaveformEditor, type Selection } from "./WaveformEditor";
 import { IconX, IconScissors, IconWave, IconSparkles, IconSliders, IconPlay, IconPause, IconTrim } from "./icons";
 
@@ -152,7 +152,19 @@ export function TrackDetail({
           denoiseBuffer(buffer, denoiseStrength, (p) => setProgress(p))
         );
       case "instrumental":
-        return run("Instrumental", () => makeInstrumentalBuffer(buffer, 0.95));
+        return run("Instrumental", async () => {
+          const { buffer: out, report } = await separateInstrumentalBuffer(
+            buffer,
+            DEFAULT_INSTRUMENTAL_OPTIONS,
+            (p) => setProgress(p)
+          );
+          onToast?.(
+            report.stereo
+              ? `Instrumental extracted · vocal band −${report.vocalBandReductionDb.toFixed(1)} dB`
+              : "Mono source — open Instrumental Lab for a detailed report."
+          );
+          return out;
+        });
     }
   };
 

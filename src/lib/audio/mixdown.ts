@@ -1,6 +1,7 @@
 "use client";
 import type { Track, MasterSettings } from "./engine";
 import { DEFAULT_MASTER } from "./engine";
+import { finalizeMaster } from "./mastering";
 
 export type MixTrack = Track & { buffer: AudioBuffer };
 
@@ -8,7 +9,8 @@ export type MixTrack = Track & { buffer: AudioBuffer };
 export async function renderMix(
   tracks: MixTrack[],
   master: MasterSettings = DEFAULT_MASTER,
-  sampleRate = 48000
+  sampleRate = 48000,
+  opts: { post?: boolean } = {}
 ): Promise<AudioBuffer> {
   const clipStart = (t: MixTrack) => t.start ?? 0;
   const clipLen = (t: MixTrack) => Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0));
@@ -142,7 +144,9 @@ export async function renderMix(
     src.start(clipStart(t) + (t.offset ?? 0), t.offset ?? 0, clipLen(t));
   }
 
-  return offline.startRendering();
+  const rendered = await offline.startRendering();
+  if (opts.post === false) return rendered;
+  return finalizeMaster(rendered, master);
 }
 
 export function audioBufferToWav(buffer: AudioBuffer): Blob {

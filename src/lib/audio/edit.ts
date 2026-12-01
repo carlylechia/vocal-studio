@@ -329,40 +329,6 @@ export async function denoiseBuffer(
 }
 
 /* ------------------------------------------------------------------ */
-/* Vocal removal → instrumental                                        */
-/* ------------------------------------------------------------------ */
-
-/** Center-channel cancellation with bass preservation (karaoke style). */
-export function makeInstrumentalBuffer(buffer: AudioBuffer, amount = 0.95): AudioBuffer {
-  const sr = buffer.sampleRate;
-  const out = newBuffer(2, buffer.length, sr);
-  const L = buffer.getChannelData(0);
-  const R = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : L;
-  const oL = out.getChannelData(0);
-  const oR = out.getChannelData(1);
-
-  // simple one-pole low-pass on the mid channel to keep kick/bass centered
-  const fc = 140;
-  const a = Math.exp((-2 * Math.PI * fc) / sr);
-  let lpL = 0;
-  let lpR = 0;
-  const k = Math.max(0, Math.min(1, amount));
-
-  for (let i = 0; i < buffer.length; i++) {
-    const l = L[i];
-    const r = R[i];
-    const mid = (l + r) * 0.5;
-    const sideL = l - mid * k;
-    const sideR = r - mid * k;
-    lpL = lpL * a + mid * (1 - a);
-    lpR = lpR * a + mid * (1 - a);
-    oL[i] = sideL + lpL;
-    oR[i] = sideR + lpR;
-  }
-  return normalizeBuffer(out, -1);
-}
-
-/* ------------------------------------------------------------------ */
 /* Peaks (waveform rendering)                                          */
 /* ------------------------------------------------------------------ */
 

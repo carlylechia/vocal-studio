@@ -21,7 +21,18 @@ import { VocalToMidi } from "./VocalToMidi";
 import { BeatboxToDrums } from "./BeatboxToDrums";
 import { PianoRoll } from "./PianoRoll";
 import { SpectrumAnalyzer } from "./SpectrumAnalyzer";
-import { trimBuffer, cutRegion, silenceRegion, denoiseBuffer, normalizeBuffer, fadeBuffer, makeInstrumentalBuffer, bufferPeakDb } from "@/lib/audio/edit";
+import { trimBuffer, cutRegion, silenceRegion, denoiseBuffer, normalizeBuffer, fadeBuffer } from "@/lib/audio/edit";
+import { analyzeBuffer, quickTrackMetrics } from "@/lib/audio/analysis";
+import {
+  applyCreativeProfile,
+  deriveMasterProfile,
+  mixAdjustment,
+  profileToSettings,
+  settingsToProfile,
+  type EngineerReport,
+  type PlatformId,
+} from "@/lib/audio/mastering";
+import { InstrumentalLab } from "./InstrumentalLab";
 import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
@@ -71,7 +82,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "timeline" | "vocal" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "timeline" | "vocal" | "instrumental" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -86,6 +97,7 @@ export default function Studio() {
   const [detailTrackId, setDetailTrackId] = useState<string | null>(null);
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
+  const [engineerReport, setEngineerReport] = useState<EngineerReport | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const historyRef = useRef<{ tracks: Track[]; master: MasterSettings; projectName: string }[]>([]);
@@ -505,13 +517,13 @@ export default function Studio() {
 
   const renameTrack = useCallback((id: string, name: string) => updateTrack(id, { name }), [updateTrack]);
 
-  const addTrack = useCallback((kind: Track["kind"] = "vocal") => {
+  const addTrack = useCallback((kind: Track["kind"] = "vocal", buffer: AudioBuffer | null = null, name?: string) => {
     const t: Track = {
       id: newId(),
-      name: `Track ${tracks.length + 1}`,
+      name: name ?? `Track ${tracks.length + 1}`,
       kind: kind,
       playing: true,
-      buffer: null,
+      buffer,
       gain: 1,
       pan: 0,
       mute: false,
@@ -710,11 +722,17 @@ export default function Studio() {
     [editSelection]
   );
 
-  const makeInstrumental = useCallback(
-    (id: string) => {
-      applyBufferEdit(id, "Instrumental", (buf) => makeInstrumentalBuffer(buf, 0.95));
+  const openInstrumentalLab = useCallback((id?: string) => {
+    if (id) setSelectedId(id);
+    setTab("instrumental");
+    setMobileNav(false);
+  }, []);
+
+  const replaceTrackBuffer = useCallback(
+    (id: string, buffer: AudioBuffer) => {
+      updateTrack(id, { buffer, offset: 0, trimEnd: null });
     },
-    [applyBufferEdit]
+    [updateTrack]
   );
 
   const duplicateTrack = useCallback((id: string) => {
@@ -852,93 +870,183 @@ export default function Studio() {
   );
 
   const aiSoundEngineer = useCallback(async () => {
+    const sourceTracks = tracksRef.current.filter((t) => !!t.buffer);
+    if (sourceTracks.length === 0) {
+      notify("Add or record some audio first.", "err");
+      return;
+    }
     setAiEngineerBusy(true);
-    setAiEngineerStatus("AI Sound Engineer analyzing…");
+    setEngineerReport(null);
+    setAiEngineerStatus("Measuring every track…");
     try {
       await engineRef.current?.resume();
-      // Heuristic auto-mix
-      const n = tracks.length || 1;
-      setTracks((prev) => {
-        const next = prev.map((t) => {
-          if (!t.buffer) return t;
-          // Peak-normalise each track toward -6 dBFS so nothing clips the master,
-          // then apply a gentle vocal-friendly tone curve. Pan is left alone —
-          // it is an artistic choice, not something to auto-set.
-          const peak = bufferPeakDb(t.buffer);
-          const gain = Number.isFinite(peak)
-            ? Math.min(2, Math.max(0.25, Math.pow(10, (-6 - peak) / 20)))
-            : 1;
-          const isVocal = t.kind === "vocal";
-          const tuned = {
-            ...t,
-            gain: Number(gain.toFixed(2)),
-            eqLow: isVocal ? -2 : -1,
-            eqMid: 0,
-            eqHigh: isVocal ? 2 : 1.5,
-          };
-          engineRef.current?.updateTrack(tuned);
-          return tuned;
-        });
-        tracksRef.current = next;
-        engineRef.current?.applyMix(next);
-        return next;
+
+      // 1. Deterministic mix balance. This always runs, with or without a model.
+      const adjusted = tracksRef.current.map((t) => {
+        if (!t.buffer) return t;
+        const metrics = quickTrackMetrics(t.buffer);
+        const adj = mixAdjustment(metrics, t.kind);
+        const tuned: Track = {
+          ...t,
+          gain: adj.gain,
+          eqLow: adj.eqLow,
+          eqMid: adj.eqMid,
+          eqHigh: adj.eqHigh,
+        };
+        engineRef.current?.updateTrack(tuned);
+        return tuned;
       });
-      // master chain: gentle
-      setMaster((m) => ({
-        ...m,
+      tracksRef.current = adjusted;
+      setTracks(adjusted);
+      engineRef.current?.applyMix(adjusted);
+      const playable = adjusted.filter((t) => !!t.buffer) as (Track & { buffer: AudioBuffer })[];
+
+      // 2. Render a clean pass so the analysis sees the real mix, not a
+      //    pre-mastered version of itself.
+      setAiEngineerStatus("Rendering an analysis pass…");
+      const neutral: MasterSettings = {
+        ...DEFAULT_MASTER,
         inputGain: 1,
-        lowCut: 30,
-        eqLow: -0.5,
+        lowCut: 20,
+        eqLow: 0,
         eqMid: 0,
-        eqHigh: 1.5,
-        compThreshold: -16,
-        compRatio: 2.5,
-        compAttack: 0.005,
-        compRelease: 0.12,
-        limiterThreshold: -1,
+        eqHigh: 0,
+        compThreshold: 0,
+        compRatio: 1,
+        compAttack: 0.01,
+        compRelease: 0.15,
+        limiterThreshold: -0.1,
+        ceiling: -0.1,
         outputGain: 0,
         targetLufs: -14,
-      }));
-      // LLM suggestions (optional)
+        width: 1,
+        saturation: 0,
+        intensity: 0,
+      };
+      const raw = await renderMix(playable, neutral, 48000, { post: false });
+      const before = await analyzeBuffer(raw, (p) =>
+        setAiEngineerStatus(`Analysing the mix… ${Math.round(p * 100)}%`)
+      );
+
+      // 3. Deterministic master profile from measurement.
+      setAiEngineerStatus("Choosing a mastering profile…");
+      const baseProfile = deriveMasterProfile(before, {
+        platform: (master.platform as PlatformId) ?? "spotify",
+        targetLufs: master.targetLufs ?? -14,
+        intensity: master.intensity ?? 0.62,
+      });
+      const notes = [...baseProfile.notes];
+      let profile = baseProfile;
+      let providerLabel = "Local analysis engine";
+
+      // 4. Optional creative direction. The model cannot set raw audio values:
+      //    its reply is mapped through a narrow, clamped vocabulary.
       const prov = hasKey("openai") ? "openai" : hasKey("anthropic") ? "anthropic" : null;
       if (prov) {
-        setAiEngineerStatus("Consulting AI for genre polish…");
-        const res = await chatComplete(prov as any, [
-          { role: "system", content: "You are a mastering engineer. Reply with ONLY JSON keys: inputGain, lowCut, eqLow, eqMid, eqHigh, compThreshold, compRatio, compAttack, compRelease, limiterThreshold, outputGain, targetLufs." },
-          { role: "user", content: `Polish a ${n}-track vocal production for streaming (target -14 LUFS).` },
-        ]);
+        setAiEngineerStatus(`Consulting ${prov === "openai" ? "OpenAI" : "Anthropic"} for creative direction…`);
         try {
+          const res = await chatComplete(prov, [
+            {
+              role: "system",
+              content:
+                'You are a creative mastering director. Reply with ONLY a JSON object, no markdown: {"tone":"warm|bright|punchy|neutral","punch":0..1,"energy":0..1,"width":0..1,"notes":["short reason"]}. Never output EQ, compression, limiter or loudness numbers — the local engine owns those.',
+            },
+            {
+              role: "user",
+              content: `Mix report: ${before.integratedLufs.toFixed(1)} LUFS integrated, ${before.truePeakDb.toFixed(1)} dBTP true peak, crest ${before.crestDb.toFixed(1)} dB, stereo width ${before.stereo.width.toFixed(2)} (correlation ${before.stereo.correlation.toFixed(2)}), low ${Math.round((before.spectral.sub + before.spectral.bass) * 100)}%, mid ${Math.round((before.spectral.lowMid + before.spectral.mid) * 100)}%, high ${Math.round((before.spectral.highMid + before.spectral.presence + before.spectral.air) * 100)}%. Target ${baseProfile.targetLufs.toFixed(0)} LUFS. Give creative direction only.`,
+            },
+          ]);
           const cleaned = res.replace(/```json|```/g, "").trim();
           const parsed = JSON.parse(cleaned);
-          const clamp = (v: any, min: number, max: number, fallback: number) => {
-            const x = typeof v === "number" ? v : parseFloat(v);
-            if (isNaN(x)) return fallback;
-            return Math.min(max, Math.max(min, x));
-          };
-          setMaster((m) => ({
-            ...m,
-            inputGain: clamp(parsed.inputGain, 0, 2, m.inputGain),
-            lowCut: clamp(parsed.lowCut, 20, 200, m.lowCut),
-            eqLow: clamp(parsed.eqLow, -12, 12, m.eqLow),
-            eqMid: clamp(parsed.eqMid, -12, 12, m.eqMid),
-            eqHigh: clamp(parsed.eqHigh, -12, 12, m.eqHigh),
-            compThreshold: clamp(parsed.compThreshold, -40, 0, m.compThreshold),
-            compRatio: clamp(parsed.compRatio, 1, 10, m.compRatio),
-            compAttack: clamp(parsed.compAttack, 0.001, 0.1, m.compAttack),
-            compRelease: clamp(parsed.compRelease, 0.05, 0.5, m.compRelease),
-            limiterThreshold: clamp(parsed.limiterThreshold, -6, 0, m.limiterThreshold),
-            outputGain: clamp(parsed.outputGain, -6, 6, m.outputGain),
-            targetLufs: clamp(parsed.targetLufs, -20, -6, m.targetLufs),
-          }));
-        } catch {}
+          profile = applyCreativeProfile(baseProfile, parsed);
+          providerLabel = `Local engine + ${prov === "openai" ? "OpenAI" : "Anthropic"}`;
+        } catch {
+          notes.push("The connected model could not be used — the local mastering engine delivered the master.");
+        }
       }
-      setAiEngineerStatus("AI Sound Engineer applied mix + master settings. Ready to export.");
-    } catch (e: any) {
-      setAiEngineerStatus("Error: " + (e?.message ?? e));
+
+      // 5. Apply the profile and render the real delivery master.
+      const settings = profileToSettings(profile, master);
+      setMaster(settings);
+      setAiEngineerStatus("Rendering the final master…");
+      const final = await renderMix(playable, settings);
+      setAiEngineerStatus("Verifying loudness and true peak…");
+      const after = await analyzeBuffer(final);
+      setEngineerReport({
+        before,
+        after,
+        profile,
+        notes,
+        provider: providerLabel,
+        targetLufs: profile.targetLufs,
+        ceiling: profile.ceiling,
+        createdAt: Date.now(),
+      });
+      setAiEngineerStatus(
+        `Master ready · ${after.integratedLufs.toFixed(1)} LUFS · ${after.truePeakDb.toFixed(1)} dBTP · ${profile.width.toFixed(2)}× width`
+      );
+      notify("AI master ready — export it from the Export tab.");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setAiEngineerStatus("Error: " + msg);
+      notify("AI mastering failed: " + msg, "err");
     } finally {
       setAiEngineerBusy(false);
     }
-  }, [tracks.length]);
+  }, [master, notify]);
+
+  const analyzeMixOnly = useCallback(async () => {
+    const playable = tracksRef.current.filter((t) => !!t.buffer) as (Track & { buffer: AudioBuffer })[];
+    if (playable.length === 0) {
+      notify("Add or record some audio first.", "err");
+      return;
+    }
+    setAiEngineerBusy(true);
+    setAiEngineerStatus("Rendering an analysis pass…");
+    try {
+      const neutral: MasterSettings = {
+        ...DEFAULT_MASTER,
+        lowCut: 20,
+        eqLow: 0,
+        eqMid: 0,
+        eqHigh: 0,
+        compThreshold: 0,
+        compRatio: 1,
+        limiterThreshold: -0.1,
+        ceiling: -0.1,
+        targetLufs: -14,
+        width: 1,
+        saturation: 0,
+        intensity: 0,
+      };
+      const raw = await renderMix(playable, neutral, 48000, { post: false });
+      const a = await analyzeBuffer(raw, (p) =>
+        setAiEngineerStatus(`Analysing the mix… ${Math.round(p * 100)}%`)
+      );
+      const profile = settingsToProfile(master);
+      setEngineerReport({
+        before: a,
+        after: a,
+        profile,
+        notes: [
+          "This is the current mix before mastering. Press Master it to balance the tracks and build the delivery master.",
+        ],
+        provider: "Local analysis engine",
+        targetLufs: master.targetLufs ?? -14,
+        ceiling: master.ceiling ?? master.limiterThreshold ?? -1,
+        createdAt: Date.now(),
+      });
+      setAiEngineerStatus(
+        `Mix analysed · ${a.integratedLufs.toFixed(1)} LUFS · ${a.truePeakDb.toFixed(1)} dBTP · ${a.stereo.width.toFixed(2)}× width`
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setAiEngineerStatus("Error: " + msg);
+      notify("Analysis failed: " + msg, "err");
+    } finally {
+      setAiEngineerBusy(false);
+    }
+  }, [master, notify]);
 
   const refreshProjects = useCallback(async () => {
     const ps = await listProjects();
@@ -1167,6 +1275,7 @@ export default function Studio() {
     {
       group: "Create",
       items: [
+        { key: "instrumental", label: "Instrumental Lab", icon: <IconSparkles size={15} /> },
         { key: "vocal", label: "Vocal Chain", icon: <IconSparkles size={15} /> },
         { key: "piano", label: "Piano Roll", icon: <IconPiano size={15} /> },
         { key: "drums", label: "Beatbox → Drums", icon: <IconDrum size={15} /> },
@@ -1438,6 +1547,18 @@ export default function Studio() {
                 onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
               />
             )}
+            <div className={tab === "instrumental" ? "" : "hidden"}>
+              <InstrumentalLab
+                tracks={tracks}
+                selectedId={selectedId}
+                onSelectTrack={setSelectedId}
+                engine={engineRef.current}
+                onStopPlayback={stop}
+                onAddTrack={(buffer, name) => addTrack("instrumental", buffer, name)}
+                onReplaceTrack={replaceTrackBuffer}
+                onToast={notify}
+              />
+            </div>
             {tab === "vocal" && (
               <VocalChain tracks={tracks} selectedId={selectedId} onSelectTrack={setSelectedId} onUpdate={updateTrack} onToast={notify} />
             )}
@@ -1486,7 +1607,7 @@ export default function Studio() {
                   }}
                   onDuplicate={duplicateTrack}
                   onExportStem={exportStem}
-                  onMakeInstrumental={makeInstrumental}
+                  onMakeInstrumental={openInstrumentalLab}
                   onDenoise={denoiseTrack}
                   onVoiceChain={(id) => { setSelectedId(id); setTab("vocal"); }}
                   onSplitAtPlayhead={splitAtPlayhead}
@@ -1522,7 +1643,19 @@ export default function Studio() {
               </>
             )}
             {tab === "mixer" && <Mixer tracks={tracks} onUpdate={updateTrack} master={master} />}
-            {tab === "master" && <MasterPanel master={master} onChange={setMaster} />}
+            {tab === "master" && (
+              <MasterPanel
+                master={master}
+                onChange={setMaster}
+                tracks={tracks}
+                report={engineerReport}
+                aiBusy={aiEngineerBusy}
+                aiStatus={aiEngineerStatus}
+                onAIEngineer={aiSoundEngineer}
+                onAnalyzeMix={analyzeMixOnly}
+                onDownloadMaster={exportWav}
+              />
+            )}
             {tab === "export" && <ExportPanel tracks={tracks} master={master} onWav={exportWav} />}
             {tab === "acapella" && <AcapellaPanel tracks={tracks} engine={engineRef.current!} />}
             {tab === "midi" && <VocalToMidi tracks={tracks} />}
