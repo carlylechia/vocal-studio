@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { listAssets, saveAsset, deleteAsset, type Asset } from "@/lib/storage/assets";
+import { isCloudConfigured, cloudPushAsset, cloudPullAssets } from "@/lib/storage/cloud";
 import type { Note } from "@/lib/audio/pitch";
 import type { DrumHit } from "@/lib/audio/drums";
 
@@ -15,8 +16,28 @@ export function AssetLibrary({
 }) {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [name, setName] = useState("");
+  const [syncStatus, setSyncStatus] = useState("");
 
   const refresh = async () => setAssets(await listAssets());
+
+  const syncUp = async () => {
+    if (!isCloudConfigured()) { setSyncStatus("Cloud not configured."); return; }
+    setSyncStatus("Syncing up…");
+    try {
+      for (const a of assets) await cloudPushAsset(a);
+      setSyncStatus(`Pushed ${assets.length} assets.`);
+    } catch (e: any) { setSyncStatus("Push failed: " + (e?.message ?? e)); }
+  };
+  const syncDown = async () => {
+    if (!isCloudConfigured()) { setSyncStatus("Cloud not configured."); return; }
+    setSyncStatus("Pulling…");
+    try {
+      const remote = await cloudPullAssets();
+      for (const a of remote) await saveAsset(a);
+      await refresh();
+      setSyncStatus(`Pulled ${remote.length} assets.`);
+    } catch (e: any) { setSyncStatus("Pull failed: " + (e?.message ?? e)); }
+  };
 
   useEffect(() => { refresh(); }, []);
 
@@ -45,6 +66,11 @@ export function AssetLibrary({
         {drumHits && drumHits.length > 0 && (
           <button onClick={() => save("drums", drumHits)} className="px-3 py-1.5 rounded-md bg-[#7c5cff] text-sm">Save Drums</button>
         )}
+      </div>
+      <div className="flex gap-2 items-center">
+        <button onClick={syncUp} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">Sync assets to cloud</button>
+        <button onClick={syncDown} className="px-3 py-1.5 rounded-md bg-white/5 text-sm">Pull assets from cloud</button>
+        {syncStatus && <span className="text-xs text-[#8a90a2]">{syncStatus}</span>}
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {assets.map((a) => (

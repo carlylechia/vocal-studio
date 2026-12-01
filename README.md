@@ -69,8 +69,18 @@ Persist projects across devices/browsers. Local-first: if not configured, everyt
      data jsonb not null,
      updated_at timestamptz default now()
    );
+   create table if not exists public.assets (
+     id text primary key,
+     name text,
+     type text,
+     data jsonb not null,
+     created_at timestamptz default now()
+   );
    alter table public.projects enable row level security;
+   alter table public.assets enable row level security;
    create policy "anon all" on public.projects
+     for all to anon using (true) with check (true);
+   create policy "anon all" on public.assets
      for all to anon using (true) with check (true);
    ```
 4. In the app, open **Settings** (gear icon), paste the URL + anon key, set table name to `projects`, enable **Auto-sync on save**, click **Save**, then **Test connection** (should say "Connected").

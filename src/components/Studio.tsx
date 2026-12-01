@@ -1174,6 +1174,13 @@ export default function Studio() {
   const insertAsset = useCallback(async (asset: any) => {
     try {
       await engineRef.current?.resume();
+      if (asset.type === "preset") {
+        const targetId = selectedId || tracks[0]?.id;
+        if (!targetId) { setImportStatus("Select a track to apply the preset."); return; }
+        updateTrack(targetId, asset.data);
+        setImportStatus("Applied preset: " + asset.name);
+        return;
+      }
       let buf: AudioBuffer | null = null;
       if (asset.type === "midi") {
         buf = await renderSynth(asset.data);
@@ -1220,7 +1227,7 @@ export default function Studio() {
     } catch (e: any) {
       setImportStatus("Insert failed: " + (e?.message ?? e));
     }
-  }, [tracks.length]);
+  }, [tracks.length, selectedId]);
 
   const exportWav = useCallback(async () => {
     const playable = tracks.filter((t) => t.buffer) as (Track & { buffer: AudioBuffer })[];

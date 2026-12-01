@@ -70,6 +70,30 @@ export async function cloudTest(): Promise<{ ok: boolean; message: string }> {
     return { ok: false, message: e?.message ?? String(e) };
   }
 }
+export async function cloudPushAsset(asset: any) {
+  const c = loadCloudConfig();
+  if (!c.url) throw new Error("Cloud not configured");
+  const table = "assets";
+  const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: await headers(),
+    body: JSON.stringify([{ id: asset.id, name: asset.name, type: asset.type, data: asset.data, created_at: new Date(asset.createdAt).toISOString() }]),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return true;
+}
+
+export async function cloudPullAssets(): Promise<any[]> {
+  const c = loadCloudConfig();
+  if (!c.url) throw new Error("Cloud not configured");
+  const table = "assets";
+  const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}?select=id,name,type,data,created_at&order=created_at.desc`;
+  const res = await fetch(url, { headers: await headers() });
+  if (!res.ok) throw new Error(await res.text());
+  const rows = await res.json();
+  return rows.map((r: any) => ({ id: r.id, name: r.name, type: r.type, data: r.data, createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now() }));
+}
 export function exportProjectJSON(project: any): Blob {
   return new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
 }

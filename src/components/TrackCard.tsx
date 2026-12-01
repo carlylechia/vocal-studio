@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "@/lib/audio/engine";
+import { listAssets, saveAsset, type Asset } from "@/lib/storage/assets";
 import { WaveformEditor, type Selection } from "./WaveformEditor";
 import { LevelMeter } from "./LevelMeter";
 import {
@@ -118,6 +119,11 @@ export function TrackCard({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
+  const [presets, setPresets] = useState<Asset[]>([]);
+  const [selectedPreset, setSelectedPreset] = useState("");
+  useEffect(() => {
+    listAssets().then((a) => setPresets(a.filter((x) => x.type === "preset"))).catch(() => {});
+  }, []);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -240,6 +246,21 @@ export function TrackCard({
     if (!selection) return;
     onEditSelection(action, selection.start, selection.end);
     setSelection(null);
+  };
+
+  const FX_FIELDS = ["gain","pan","eqLow","eqMid","eqHigh","reverb","delay","delayTime","delayFeedback","chorus","chorusRate","chorusDepth","saturation","limiterThreshold","sidechain","sidechainAmount","sidechainTrigger"] as const;
+  const savePreset = async () => {
+    const name = window.prompt("Preset name", track.name + " preset");
+    if (!name) return;
+    const data: any = {};
+    for (const k of FX_FIELDS) (data as any)[k] = (track as any)[k];
+    await saveAsset({ id: Math.random().toString(36).slice(2, 10), name, type: "preset", data, createdAt: Date.now() });
+    setPresets(await listAssets().then((a) => a.filter((x) => x.type === "preset")));
+  };
+  const applyPreset = (id: string) => {
+    const p = presets.find((x) => x.id === id);
+    if (!p) return;
+    onUpdate(p.data);
   };
 
   // Is the current selection exactly the region this track is already looping?
@@ -493,6 +514,29 @@ export function TrackCard({
             <span className="absolute right-1 top-0.5 text-[9px] text-[#c8cee0] tabular pointer-events-none">
               {Math.round(pos * 1000)} ms
             </span>
+          </div>
+          <div className="mt-2 flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] uppercase tracking-wide text-[#6f778b]">FX preset</span>
+            <select
+              value={selectedPreset}
+              onChange={(e) => setSelectedPreset(e.target.value)}
+              className="bg-[#0b0d12] border border-white/10 rounded px-2 py-1 text-xs flex-1 min-w-[140px]"
+            >
+              <option value="">— choose —</option>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <button
+              onClick={() => { if (selectedPreset) applyPreset(selectedPreset); }}
+              disabled={!selectedPreset}
+              className="px-2 py-1 text-xs rounded bg-[#2dd4bf] text-black disabled:opacity-40"
+            >
+              Apply
+            </button>
+            <button onClick={savePreset} className="px-2 py-1 text-xs rounded bg-[#7c5cff] text-white">
+              Save current as preset
+            </button>
           </div>
           <WaveformEditor
             buffer={track.buffer}

@@ -1,5 +1,5 @@
 "use client";
-export type AssetType = "midi" | "drums" | "audio";
+export type AssetType = "midi" | "drums" | "audio" | "preset";
 export type Asset = {
   id: string;
   name: string;
