@@ -318,9 +318,44 @@ export function VocalChain({
         </div>
       </div>
 
+      {/* Manual Auto-Tune — always visible, no menu digging */}
+      <div className="panel-flat p-3 border border-[#7c5cff]/25">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <IconSparkles size={14} className="text-[#b9a6ff]" />
+            <span className="text-[11px] font-semibold tracking-wide">MANUAL AUTO-TUNE</span>
+          </div>
+          <span className="text-[10px] text-[#8a90a2]">
+            {settings.autoTune <= 0.01 ? "Off — raise strength to tune" : `${Math.round(settings.autoTune * 100)}% snap`}
+          </span>
+        </div>
+        <div className="grid md:grid-cols-2 gap-3 mt-2">
+          <Slider
+            label="Strength"
+            value={settings.autoTune}
+            onChange={(v) => set({ autoTune: v })}
+            hint="0 = off, 0.5 = natural correction, 1 = hard snap."
+          />
+          <label className="block">
+            <div className="text-[10px] text-[#8a90a2] mb-1">Scale / key</div>
+            <select
+              value={settings.autoTuneScale}
+              onChange={(e) => set({ autoTuneScale: e.target.value })}
+              className="w-full !py-1.5 !px-2 !text-[11px]"
+            >
+              {VOCAL_SCALES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
       {/* Presets */}
       <div className="panel-flat p-3">
-        <div className="text-[10px] uppercase tracking-[0.14em] text-[#7f879b] mb-2">Presets</div>
+        <div className="text-[10px] uppercase tracking-[0.14em] text-[#7f879b] mb-2">Quick presets</div>
         <div className="flex flex-wrap gap-1.5">
           {Object.keys(PRESETS).map((name) => (
             <button
@@ -338,20 +373,20 @@ export function VocalChain({
         </div>
       </div>
       <div className="panel-flat p-3">
-        <div className="text-[10px] uppercase tracking-[0.14em] text-[#7f879b] mb-2">My presets (saved)</div>
+        <div className="text-[10px] uppercase tracking-[0.14em] text-[#7f879b] mb-2">My vocal edits (saved)</div>
         <div className="flex flex-wrap gap-2 mb-2">
           <input
             value={presetName}
             onChange={(e) => setPresetName(e.target.value)}
-            placeholder="Preset name"
+            placeholder="Name this edit (e.g. Bright hook)"
             className="!py-1.5 !px-2 !text-[11px] flex-1 min-w-[120px]"
           />
           <button onClick={savePreset} className="btn btn-sm btn-primary">
-            Save current
+            Save edit
           </button>
         </div>
         {savedPresets.length === 0 ? (
-          <div className="text-[10px] text-[#5f6779]">No saved presets yet. Dial a chain, then save it.</div>
+          <div className="text-[10px] text-[#5f6779]">No saved edits yet. Dial a chain, then save it to reuse on any track.</div>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {savedPresets.map((p) => (

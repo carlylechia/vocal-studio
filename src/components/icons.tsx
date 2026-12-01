@@ -98,6 +98,13 @@ export const IconSliders = (p: IconProps) => (
     <circle cx="9" cy="17" r="2" />
   </Svg>
 );
+export const IconTune = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M8 3v4a4 4 0 0 0 8 0V3" />
+    <path d="M12 11v10" />
+    <circle cx="12" cy="12" r="1.3" />
+  </Svg>
+);
 export const IconWave = (p: IconProps) => (
   <Svg {...p}>
     <path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2M21 12h0" />

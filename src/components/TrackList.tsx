@@ -9,6 +9,8 @@ export function TrackList({
   selectedId,
   playhead,
   isPlaying,
+  projectDuration = 0,
+  markers = [],
   recordingTargetId,
   busyTrackId,
   busyLabel,
@@ -42,6 +44,8 @@ export function TrackList({
   selectedId: string | null;
   playhead: number;
   isPlaying: boolean;
+  projectDuration?: number;
+  markers?: { name: string; time: number }[];
   recordingTargetId: string | null;
   busyTrackId?: string | null;
   busyLabel?: string | null;
@@ -109,6 +113,8 @@ export function TrackList({
           selected={selectedId === t.id}
           isPlaying={isPlaying}
           playhead={playhead}
+          projectDuration={projectDuration}
+          markers={markers}
           recordingTarget={recordingTargetId === t.id}
           busy={busyTrackId === t.id ? busyLabel ?? "Processing…" : null}
           dragging={dragIdx === idx}

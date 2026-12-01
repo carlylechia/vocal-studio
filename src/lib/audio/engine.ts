@@ -14,6 +14,9 @@ export type Track = {
   start: number;
   /** loop this track's audible region independently */
   loop?: boolean;
+  /** optional loop region inside the buffer (seconds). Defaults to offset..trimEnd */
+  loopStart?: number;
+  loopEnd?: number;
   buffer: AudioBuffer | null;
   gain: number; // 0..2
   pan: number; // -1..1
@@ -277,11 +280,19 @@ export class AudioEngine {
     src.connect(entry.eq[0]);
     const safeOffset = Math.max(0, Math.min(offset, Math.max(0, track.buffer.duration - 0.005)));
     if (track.loop) {
+      const ls = Math.max(0, Math.min(track.loopStart ?? track.offset ?? 0, Math.max(0, track.buffer.duration - 0.01)));
+      const le = Math.max(
+        ls + 0.01,
+        Math.min(track.loopEnd ?? track.trimEnd ?? track.buffer.duration, track.buffer.duration)
+      );
       src.loop = true;
-      src.loopStart = Math.max(0, track.offset ?? 0);
-      src.loopEnd = Math.max(src.loopStart + 0.01, track.trimEnd ?? track.buffer.duration);
+      src.loopStart = ls;
+      src.loopEnd = le;
     }
-    if (duration && duration > 0) src.start(when, safeOffset, duration);
+    // A looping source must run until it is stopped; passing a duration would
+    // end it after one pass instead of repeating the loop region.
+    if (track.loop) src.start(when, safeOffset);
+    else if (duration && duration > 0) src.start(when, safeOffset, duration);
     else src.start(when, safeOffset);
     this.sources.set(track.id, src);
     src.onended = () => {

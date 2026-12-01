@@ -19,6 +19,7 @@ export function Timeline({
   markers,
   onUpdate,
   onSeek,
+  onSplit,
   onMarkersChange,
 }: {
   tracks: Track[];
@@ -28,14 +29,17 @@ export function Timeline({
   markers: { name: string; time: number }[];
   onUpdate: (id: string, patch: Partial<Track>) => void;
   onSeek: (sec: number) => void;
+  onSplit?: (id: string, time: number) => void;
   onMarkersChange: (m: { name: string; time: number }[]) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [px, setPx] = useState(60);
   const [snap, setSnap] = useState(true);
+  const [slice, setSlice] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [snapLines, setSnapLines] = useState<number[]>([]);
-  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null);const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number; time: number } | null>(null);
+  const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
@@ -45,11 +49,23 @@ export function Timeline({
   const nudge = (id: string, ms: number) => {
     const t = tracks.find((x) => x.id === id);
     if (!t) return;
-    onUpdate(id, { start: Math.max(0, (t.start ?? 0) + ms / 1000) });
+    const off = t.offset ?? 0;
+    onUpdate(id, { start: Math.max(0, (t.start ?? 0) + off + ms / 1000) - off });
+  };
+
+  const timeAtClientX = (clientX: number) => {
+    const el = scrollRef.current;
+    if (!el) return 0;
+    const r = el.getBoundingClientRect();
+    return Math.max(0, (clientX - r.left + el.scrollLeft - 120) / px);
   };
 
   const onPointerDownClip = (e: React.PointerEvent, t: Track) => {
     e.stopPropagation();
+    if (slice) {
+      onSplit?.(t.id, timeAtClientX(e.clientX));
+      return;
+    }
     try {
       (e.target as Element).setPointerCapture?.(e.pointerId);
     } catch {}
@@ -108,8 +124,7 @@ export function Timeline({
       </div>
 
       <div className="panel overflow-hidden">
-        <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 text-[10px] text-[#7f879b]">
-          <span>Zoom</span>
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 text-[10px] text-[#7f879b] flex-wrap">
           <label className="flex items-center gap-2">
             <span>Zoom</span>
             <input type="range" min={20} max={200} step={5} value={px} onChange={(e) => setPx(parseFloat(e.target.value))} className="w-24 slider-mini" />
@@ -123,6 +138,25 @@ export function Timeline({
             title="Snap to grid"
           >
             Snap {snap ? "on" : "off"}
+          </button>
+          <button
+            onClick={() => setSlice((v) => !v)}
+            className={`px-2 py-1 rounded text-[10px] border transition ${
+              slice ? "bg-[#2dd4bf]/20 border-[#2dd4bf]/50 text-white" : "bg-white/[0.04] border-white/10 text-[#8a90a2]"
+            }`}
+            title="Slice tool — click a clip to cut it at that point"
+          >
+            ✂ Slice {slice ? "on" : "off"}
+          </button>
+          <button
+            onClick={() => {
+              const id = selectedId ?? tracks.find((t) => t.buffer)?.id;
+              if (id) onSplit?.(id, playhead);
+            }}
+            className="px-2 py-1 rounded text-[10px] border bg-white/[0.04] border-white/10 text-[#8a90a2] hover:text-white"
+            title="Split the selected clip at the playhead"
+          >
+            ✂ At playhead
           </button>
           <span className="ml-auto">
             Playhead: <span className="text-[#c8cee0] tabular">{fmtMs(playhead)}</span>
@@ -155,7 +189,8 @@ export function Timeline({
                 const name = window.prompt("Marker name:", "Cue");
                 if (name) onMarkersChange([...markers, { name, time: Math.round(t * 100) / 100 }]);
               }}
-              title="Double-click to add a marker"
+              onClick={(e) => onSeek(timeAtClientX(e.clientX))}
+              title="Click to move the playhead · double-click to add a marker"
             >
               {/* beat grid */}
               {Array.from({ length: Math.ceil((maxEnd + 2) / beat) + 1 }).map((_, i) => {
@@ -211,7 +246,7 @@ export function Timeline({
               const off = t.offset ?? 0;
               const end = t.trimEnd ?? t.buffer?.duration ?? 0;
               const len = Math.max(0.05, end - off);
-              const left = start * px;
+              const left = (start + off) * px;
               const w = len * px;
               const isDragging = draggingId === t.id;
               return (
@@ -219,6 +254,9 @@ export function Timeline({
                   key={t.id}
                   className="relative h-12 border-b border-white/5"
                   style={{ width }}
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget) onSeek(timeAtClientX(e.clientX));
+                  }}
                 >
                   {/* track label column */}
                   <div className="sticky left-0 top-0 h-full w-[120px] bg-[#0a0c11]/80 border-r border-white/5 flex items-center gap-1.5 px-2 z-10">
@@ -235,7 +273,7 @@ export function Timeline({
                       onPointerDown={(e) => onPointerDownClip(e, t)}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setCtxMenu({ id: t.id, x: e.clientX, y: e.clientY });
+                        setCtxMenu({ id: t.id, x: e.clientX, y: e.clientY, time: timeAtClientX(e.clientX) });
                       }}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
@@ -248,10 +286,20 @@ export function Timeline({
                         background: `linear-gradient(180deg, ${t.color}cc, ${t.color}77)`,
                         boxShadow: isDragging ? `0 0 0 2px ${t.color}66` : "none",
                       }}
-                      title="Drag to reposition"
+                      title={slice ? "Click to slice" : "Drag to reposition · right-click for more"}
                     >
+                      {t.loop && (
+                        <div
+                          className="absolute top-0 bottom-0 bg-white/20 border-x border-white/40 pointer-events-none"
+                          style={{
+                            left: `${Math.max(0, Math.min(100, (((t.loopStart ?? off) - off) / len) * 100))}%`,
+                            width: `${Math.max(0.5, Math.min(100, ((((t.loopEnd ?? end) - (t.loopStart ?? off)) / len) * 100)))}%`,
+                          }}
+                        />
+                      )}
                       <div className="px-2 text-[10px] font-semibold text-white/95 truncate leading-9">
                         {t.name}
+                        {t.loop && <span className="ml-1 text-white/80">↻</span>}
                       </div>
                     </div>
                   )}
@@ -275,10 +323,10 @@ export function Timeline({
                     <input
                       type="number"
                       step={10}
-                      value={Math.round(start * 1000)}
+                      value={Math.round((start + off) * 1000)}
                       onChange={(e) => {
                         const v = parseFloat(e.target.value);
-                        if (Number.isFinite(v)) onUpdate(t.id, { start: Math.max(0, v / 1000) });
+                        if (Number.isFinite(v)) onUpdate(t.id, { start: Math.max(0, v / 1000 - off) });
                       }}
                       onClick={(e) => e.stopPropagation()}
                       className="!w-16 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
@@ -330,6 +378,40 @@ export function Timeline({
                   <button
                     className="menu-item"
                     onClick={() => {
+                      onSplit?.(ctxMenu.id, ctxMenu.time);
+                      setCtxMenu(null);
+                    }}
+                  >
+                    ✂ Split here
+                  </button>
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      const t = tracks.find((x) => x.id === ctxMenu.id);
+                      if (t?.buffer) {
+                        const aStart = (t.start ?? 0) + (t.offset ?? 0);
+                        const aEnd = (t.start ?? 0) + (t.trimEnd ?? t.buffer.duration);
+                        onSplit?.(ctxMenu.id, (aStart + aEnd) / 2);
+                      }
+                      setCtxMenu(null);
+                    }}
+                  >
+                    ✂ Split in half
+                  </button>
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      const t = tracks.find((x) => x.id === ctxMenu.id);
+                      if (t) onUpdate(ctxMenu.id, { loop: !t.loop });
+                      setCtxMenu(null);
+                    }}
+                  >
+                    ↻ Toggle track loop
+                  </button>
+                  <div className="menu-sep" />
+                  <button
+                    className="menu-item"
+                    onClick={() => {
                       const t = tracks.find((x) => x.id === ctxMenu.id);
                       if (t) onUpdate(ctxMenu.id, { mute: !t.mute });
                       setCtxMenu(null);
@@ -364,7 +446,7 @@ export function Timeline({
       </div>
 
       <div className="text-[10px] text-[#6f778b] leading-relaxed">
-        Drag a clip to move it. Nudge buttons shift by 10 / 100 ms for latency compensation. Position is saved with the project.
+        Drag a clip to move it · turn on ✂ Slice and click a clip to cut at that point · click the ruler to move the playhead · double-click the ruler to add a marker. Nudge buttons shift by 10 / 100 ms for latency compensation. Position, loops and markers are saved with the project.
       </div>
     </div>
   );

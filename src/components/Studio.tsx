@@ -280,16 +280,14 @@ export default function Studio() {
   const tempo = master.tempo ?? 120;
 
   const effectiveEnd = useCallback(() => {
-    const nonLoop = tracksRef.current.filter((t) => !t.loop);
-    const maxNonLoop = nonLoop.length
-      ? Math.max(0, ...nonLoop.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)))
+    // Longest audible end across every track. A looping track still defines the
+    // session length so the loop keeps repeating while the rest of the song plays.
+    const maxAll = tracksRef.current.length
+      ? Math.max(0, ...tracksRef.current.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)))
       : 0;
     if (loopEnabled && loopEnd != null) return Math.max(loopStart + 0.01, loopEnd);
-    if (maxNonLoop > 0) return maxNonLoop;
-    // all tracks loop: fall back to longest audible end or 30s
-    const maxAll = Math.max(0, ...tracksRef.current.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)));
     return maxAll > 0 ? maxAll : 30;
-  }, [loopEnabled, loopStart, loopEnd]);
+  }, [loopEnabled, loopStart, loopEnd, trackAudibleEnd]);
 
   const projectDuration = useCallback(() => effectiveEnd(), [effectiveEnd]);
 
@@ -366,8 +364,20 @@ export default function Studio() {
         if (!audible) return;
         const aStart = trackAudibleStart(t);
         const aEnd = trackAudibleEnd(t);
-        if (pos >= aEnd) return;
+        if (!t.loop && pos >= aEnd) return;
         const off = t.offset ?? 0;
+        if (t.loop) {
+          // Enter the loop at the right point even when playback starts after
+          // the clip (or after the loop region) on the timeline.
+          const ls = Math.max(off, t.loopStart ?? off);
+          const le = Math.max(ls + 0.01, Math.min(t.trimEnd ?? t.buffer.duration, t.loopEnd ?? t.trimEnd ?? t.buffer.duration));
+          const len = Math.max(0.01, le - ls);
+          const bufferPos = Math.max(off, pos - (t.start ?? 0));
+          const bufferOffset = bufferPos <= ls ? Math.min(bufferPos, ls) : ls + ((bufferPos - ls) % len);
+          const scheduleAt = when + Math.max(0, aStart - pos);
+          eng.playTrack(t, scheduleAt, bufferOffset, undefined);
+          return;
+        }
         const remaining = aEnd - Math.max(pos, aStart);
         if (remaining <= 0.01) return;
         const bufferOffset = off + Math.max(0, pos - aStart);
@@ -626,6 +636,9 @@ export default function Studio() {
         offset: 0,
         trimEnd: null,
         start: aStart,
+        loop: false,
+        loopStart: undefined,
+        loopEnd: undefined,
         color: colorA,
       };
       const trackB: Track = {
@@ -636,6 +649,9 @@ export default function Studio() {
         offset: 0,
         trimEnd: null,
         start: start + splitBuf,
+        loop: false,
+        loopStart: undefined,
+        loopEnd: undefined,
         color: colorB,
       };
       setTracks((prev) => {
@@ -1128,6 +1144,11 @@ export default function Studio() {
   }, [isPlaying, isRecording, pause, play, stop, undo, redo, detailTrackId, projectsOpen, stopRecord]);
 
   const duration = Math.max(0, ...tracks.map(clipLength));
+  const timelineEnd = Math.max(
+    0,
+    ...tracks.map((t) => (t.buffer ? trackAudibleEnd(t) : 0)),
+    loopEnabled && loopEnd != null ? loopEnd : 0
+  );
   const recordTargetName = tracks.find((t) => t.id === recordingTargetId)?.name ?? null;
   const canUndo = historyIndexRef.current > 0;
   const canRedo = historyIndexRef.current < historyRef.current.length - 1;
@@ -1405,6 +1426,7 @@ export default function Studio() {
                 markers={master.markers ?? []}
                 onUpdate={updateTrack}
                 onSeek={seek}
+                onSplit={(id, time) => splitAt(id, time)}
                 onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
               />
             )}
@@ -1417,7 +1439,7 @@ export default function Studio() {
                   <div>
                     <h1 className="text-base md:text-lg font-semibold tracking-tight">Session</h1>
                     <p className="text-[11px] text-[#7f879b]">
-                      {tracks.length} track{tracks.length === 1 ? "" : "s"} · drag waveform handles to trim · drag across to cut
+                      {tracks.length} track{tracks.length === 1 ? "" : "s"} · drag the mini-timeline bar to reposition · drag the waveform to select · shift-drag to move · handles trim
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1434,6 +1456,8 @@ export default function Studio() {
                   selectedId={selectedId}
                   playhead={playhead}
                   isPlaying={isPlaying}
+                  projectDuration={timelineEnd}
+                  markers={master.markers ?? []}
                   recordingTargetId={recordingTargetId}
                   busyTrackId={busyTrackId}
                   busyLabel={busyLabel}
@@ -1461,10 +1485,14 @@ export default function Studio() {
                   onSplitSelection={splitSelection}
                   onToggleLoop={(id) => updateTrack(id, { loop: !tracks.find((t) => t.id === id)?.loop })}
                   onLoopSelection={(id, s, e) => {
-                    const t = tracks.find((x) => x.id === id);
-                    const base = t?.start ?? 0;
-                    setMaster((m) => ({ ...m, loopEnabled: true, loopStart: base + s, loopEnd: base + e }));
-                    notify("Loop set from selection");
+                    const a = Math.min(s, e);
+                    const b = Math.max(s, e);
+                    if (b - a < 0.05) {
+                      notify("Select a longer region to loop.", "err");
+                      return;
+                    }
+                    updateTrack(id, { loop: true, loopStart: a, loopEnd: b });
+                    notify("Looping that region on this track — other tracks keep playing.");
                   }}
                   onEditSelection={editSelection}
                   onSeek={seek}

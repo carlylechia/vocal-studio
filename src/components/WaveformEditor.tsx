@@ -161,9 +161,10 @@ export function WaveformEditor({
     if (rightX < w) ctx.fillRect(rightX, 0, w - rightX, h);
 
     // playhead
-    if (active && playhead >= 0 && playhead <= duration) {
+    // Playhead is drawn even while paused so the timer always matches the edit.
+    if (playhead >= 0 && playhead <= duration) {
       const px = xOf(playhead);
-      ctx.strokeStyle = "rgba(255,255,255,0.92)";
+      ctx.strokeStyle = active ? "rgba(255,255,255,0.95)" : "rgba(94,234,212,0.85)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(px, 0);
@@ -250,8 +251,8 @@ export function WaveformEditor({
     } else if (Math.abs(x - rightX) <= grab) {
       drag.current = { type: "right", anchorTime: t, startOffset: offset, startTrimEnd: end, moved: false };
       setDragging("right");
-    } else if (x < leftX || x > rightX) {
-      // dragging in the trimmed-out region moves the whole clip
+    } else if (e.shiftKey || x < leftX || x > rightX) {
+      // Shift-drag anywhere (or drag the dimmed trim area) moves the whole clip.
       drag.current = { type: "move", anchorTime: t, startOffset: offset, startTrimEnd: end, moved: false, baseStart: clipStart };
       setDragging("move");
     } else {

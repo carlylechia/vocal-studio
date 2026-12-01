@@ -19,6 +19,7 @@ import {
   IconX,
   IconWave,
   IconGrid,
+  IconTune,
 } from "./icons";
 
 const KIND_LABEL: Record<Track["kind"], string> = {
@@ -46,6 +47,8 @@ export function TrackCard({
   selected,
   isPlaying,
   playhead,
+  projectDuration = 0,
+  markers = [],
   recordingTarget,
   busy,
   dragging,
@@ -80,6 +83,8 @@ export function TrackCard({
   selected: boolean;
   isPlaying: boolean;
   playhead: number;
+  projectDuration?: number;
+  markers?: { name: string; time: number }[];
   recordingTarget: boolean;
   busy?: string | null;
   dragging: boolean;
@@ -127,6 +132,63 @@ export function TrackCard({
   const duration = track.buffer?.duration ?? 0;
   const end = trimEnd ?? duration;
   const clipLen = Math.max(0, end - offset);
+  /** Audible left edge on the timeline (buffer origin + left trim). */
+  const pos = (track.start ?? 0) + offset;
+  const laneDuration = Math.max(0.001, projectDuration, pos + clipLen);
+  const laneRef = useRef<HTMLDivElement>(null);
+  const laneDrag = useRef<
+    { mode: "move" | "scrub"; baseStart: number; anchorX: number; width: number; dur: number; moved: boolean } | null
+  >(null);
+  const [laneActive, setLaneActive] = useState(false);
+
+  const laneTimeAt = (clientX: number) => {
+    const el = laneRef.current;
+    if (!el) return 0;
+    const r = el.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width))) * laneDuration;
+  };
+  const onLanePointerDown = (e: React.PointerEvent) => {
+    const el = laneRef.current;
+    if (!el) return;
+    e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    const onClip = !!(e.target as HTMLElement).closest("[data-lane-clip]");
+    try {
+      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    } catch {
+      /* synthetic pointer */
+    }
+    laneDrag.current = {
+      mode: onClip ? "move" : "scrub",
+      baseStart: track.start ?? 0,
+      anchorX: e.clientX,
+      width: Math.max(1, r.width),
+      dur: laneDuration,
+      moved: false,
+    };
+    setLaneActive(true);
+    if (!onClip) onSeek(laneTimeAt(e.clientX));
+  };
+  const onLanePointerMove = (e: React.PointerEvent) => {
+    const d = laneDrag.current;
+    if (!d) return;
+    e.stopPropagation();
+    const dx = e.clientX - d.anchorX;
+    if (Math.abs(dx) > 1) d.moved = true;
+    if (d.mode === "move") {
+      const dt = (dx / d.width) * d.dur;
+      const raw = Math.max(0, d.baseStart + dt);
+      const step = e.shiftKey ? 0.001 : 0.01;
+      onUpdate({ start: Math.max(0, Math.round(raw / step) * step) });
+    } else {
+      onSeek(laneTimeAt(e.clientX));
+    }
+  };
+  const onLanePointerUp = (e: React.PointerEvent) => {
+    laneDrag.current = null;
+    setLaneActive(false);
+    e.stopPropagation();
+  };
   // Only count effects the user actually dialled in, so the badge isn't always on.
   const fxCount = [
     Math.abs(track.eqLow) > 0.25 || Math.abs(track.eqMid) > 0.25 || Math.abs(track.eqHigh) > 0.25,
@@ -139,11 +201,20 @@ export function TrackCard({
 
   // Project playhead -> position inside this track's buffer, so the cursor
   // matches the audio actually being heard (accounts for clip start + trim).
+  // Shown whether playing or paused, so edits always line up with the timer.
   const audibleStart = offset;
   const audibleEnd = end;
-  const inBuf = playhead - (track.start ?? 0);
+  let inBuf = playhead - (track.start ?? 0);
+  if (track.loop && inBuf > 0) {
+    // When this track loops independently, the audio wraps inside the loop
+    // region while the project timer keeps running — show where the audio is.
+    const ls = Math.max(offset, track.loopStart ?? offset);
+    const le = Math.max(ls + 0.01, Math.min(end, track.loopEnd ?? end));
+    const len = Math.max(0.01, le - ls);
+    if (inBuf > ls) inBuf = ls + ((inBuf - ls) % len);
+  }
   const playheadInBuffer =
-    isPlaying && inBuf >= audibleStart - 0.001 && inBuf <= audibleEnd + 0.001 ? inBuf : -1;
+    inBuf >= audibleStart - 0.001 && inBuf <= audibleEnd + 0.001 ? inBuf : -1;
 
   const applySelection = (action: "cut" | "silence" | "fadeIn" | "fadeOut" | "denoise" | "normalize") => {
     if (!selection) return;
@@ -268,6 +339,9 @@ export function TrackCard({
             <button className="icon-btn" title="Trim, cut & repair" onClick={(e) => { e.stopPropagation(); onOpenDetail(); }}>
               <IconScissors size={14} />
             </button>
+            <button className="icon-btn" title="Auto-Tune & vocal tools" onClick={(e) => { e.stopPropagation(); onVoiceChain(); }}>
+              <IconTune size={14} />
+            </button>
             <button
               className="icon-btn"
               title="Make instrumental (remove vocals)"
@@ -299,10 +373,10 @@ export function TrackCard({
                   ✂ Split at playhead
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onToggleLoop(); }}>
-                  ↻ {track.loop ? "Unloop track" : "Loop track"}
+                  ↻ {track.loop ? "Unloop track" : "Loop track / region"}
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onVoiceChain(); }}>
-                  <IconSparkles size={14} /> Voice beautify…
+                  <IconTune size={14} /> Auto-Tune (manual)…
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onMakeInstrumental(); }}>
                   <IconSparkles size={14} /> Make instrumental
@@ -330,31 +404,61 @@ export function TrackCard({
       {/* body */}
       {track.buffer ? (
         <div className="px-3 pb-2.5">
+          {/* mini project lane — aligned with the Timeline, drag to reposition */}
           <div
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.effectAllowed = "move";
-              e.dataTransfer.setData("text/plain", "move");
-              (window as any).__tsMove = { id: track.id, base: track.start ?? 0, x: e.clientX };
-            }}
-            onDrag={(e) => {
-              const m = (window as any).__tsMove;
-              if (!m || e.clientX === 0) return;
-              const delta = (e.clientX - m.x) / 60;
-              onUpdate({ start: Math.max(0, m.base + delta) });
-            }}
-            onDragEnd={() => {
-              delete (window as any).__tsMove;
-            }}
-            className="mb-1.5 flex items-center gap-2 px-2 py-1 rounded-md bg-white/[0.03] border border-white/5 cursor-grab active:cursor-grabbing select-none hover:bg-white/[0.06] transition"
-            title="Drag to reposition this clip on the timeline"
+            ref={laneRef}
+            onPointerDown={onLanePointerDown}
+            onPointerMove={onLanePointerMove}
+            onPointerUp={onLanePointerUp}
+            onPointerCancel={onLanePointerUp}
+            className={`relative mb-1.5 h-8 rounded-md bg-black/40 border overflow-hidden select-none touch-none ${
+              laneActive ? "border-[#2dd4bf]/60" : "border-white/5 hover:border-white/15"
+            }`}
+            title="Project timeline — drag the clip bar to reposition, click empty space to move the playhead"
           >
-            <span className="text-[#5b6378]">⋮⋮</span>
-            <span className="text-[9px] uppercase tracking-wider text-[#7f879b]">Position</span>
-            <span className="text-[10px] text-[#c8cee0] tabular ml-auto">
-              {Math.round((track.start ?? 0) * 1000)} ms
+            {/* beat ticks */}
+            {Array.from({ length: 9 }).map((_, i) => {
+              const t = (i / 8) * laneDuration;
+              return (
+                <div
+                  key={`lt${i}`}
+                  className="absolute top-0 bottom-0 w-px bg-white/[0.05] pointer-events-none"
+                  style={{ left: `${(t / laneDuration) * 100}%` }}
+                />
+              );
+            })}
+            {/* markers (baselines) */}
+            {markers.map((m, i) => (
+              <div
+                key={`lm${i}`}
+                className="absolute top-0 bottom-0 w-px bg-[#f59e0b]/70 pointer-events-none"
+                style={{ left: `${Math.min(100, (m.time / laneDuration) * 100)}%` }}
+                title={`${m.name} · ${fmt(m.time)}`}
+              />
+            ))}
+            {/* clip bar */}
+            <div
+              data-lane-clip
+              className="absolute top-1 bottom-1 rounded-[3px] cursor-grab active:cursor-grabbing overflow-hidden"
+              style={{
+                left: `${Math.min(100, (pos / laneDuration) * 100)}%`,
+                width: `${Math.max(0.8, Math.min(100, (clipLen / laneDuration) * 100))}%`,
+                background: `linear-gradient(180deg, ${track.color}dd, ${track.color}77)`,
+                boxShadow: `inset 0 0 0 1px ${track.color}`,
+              }}
+            >
+              <span className="absolute inset-0 flex items-center px-1.5 text-[9px] font-semibold text-black/80 tabular whitespace-nowrap">
+                {fmt(pos)}
+              </span>
+            </div>
+            {/* playhead */}
+            <div
+              className="absolute top-0 bottom-0 w-px bg-white/90 pointer-events-none"
+              style={{ left: `${Math.min(100, (playhead / laneDuration) * 100)}%` }}
+            />
+            <span className="absolute right-1 top-0.5 text-[9px] text-[#c8cee0] tabular pointer-events-none">
+              {Math.round(pos * 1000)} ms
             </span>
-            <span className="text-[9px] text-[#5f6779]">drag →</span>
           </div>
           <WaveformEditor
             buffer={track.buffer}
@@ -369,7 +473,7 @@ export function TrackCard({
             selection={selection}
             onSelectionChange={setSelection}
             onTrimChange={(o, te) => onUpdate({ offset: o, trimEnd: te })}
-            onSeek={(s) => onSeek(Math.max(0, Math.min(clipLen, s - offset)))}
+            onSeek={(s) => onSeek((track.start ?? 0) + Math.max(0, Math.min(clipLen, s - offset)))}
             onOpenDetail={onOpenDetail}
           />
 
@@ -487,14 +591,14 @@ export function TrackCard({
 
             <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()} title="Clip position on the timeline">
               <button
-                onClick={() => onUpdate({ start: Math.max(0, (track.start ?? 0) - 0.1) })}
+                onClick={() => onUpdate({ start: Math.max(0, pos - 0.1 - offset) })}
                 className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
                 title="Shift back 100 ms"
               >
                 «
               </button>
               <button
-                onClick={() => onUpdate({ start: Math.max(0, (track.start ?? 0) - 0.01) })}
+                onClick={() => onUpdate({ start: Math.max(0, pos - 0.01 - offset) })}
                 className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
                 title="Shift back 10 ms"
               >
@@ -503,23 +607,23 @@ export function TrackCard({
               <input
                 type="number"
                 step={10}
-                value={Math.round((track.start ?? 0) * 1000)}
+                value={Math.round(pos * 1000)}
                 onChange={(e) => {
                   const v = parseFloat(e.target.value);
-                  if (Number.isFinite(v)) onUpdate({ start: Math.max(0, v / 1000) });
+                  if (Number.isFinite(v)) onUpdate({ start: Math.max(0, v / 1000 - offset) });
                 }}
                 className="!w-14 !py-0.5 !px-1 !text-[9px] !rounded-md text-center tabular bg-white/5 border-white/10"
                 aria-label="Clip position in ms"
               />
               <button
-                onClick={() => onUpdate({ start: (track.start ?? 0) + 0.01 })}
+                onClick={() => onUpdate({ start: pos + 0.01 - offset })}
                 className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
                 title="Shift forward 10 ms"
               >
                 ›
               </button>
               <button
-                onClick={() => onUpdate({ start: (track.start ?? 0) + 0.1 })}
+                onClick={() => onUpdate({ start: pos + 0.1 - offset })}
                 className="w-5 h-5 rounded bg-white/5 hover:bg-white/10 text-[9px] text-[#8a90a2] hover:text-white"
                 title="Shift forward 100 ms"
               >
