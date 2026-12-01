@@ -49,6 +49,7 @@ export function TrackCard({
   playhead,
   projectDuration = 0,
   markers = [],
+  snapTargets = [],
   recordingTarget,
   busy,
   dragging,
@@ -85,6 +86,7 @@ export function TrackCard({
   playhead: number;
   projectDuration?: number;
   markers?: { name: string; time: number }[];
+  snapTargets?: number[];
   recordingTarget: boolean;
   busy?: string | null;
   dragging: boolean;
@@ -140,6 +142,7 @@ export function TrackCard({
     { mode: "move" | "scrub"; baseStart: number; anchorX: number; width: number; dur: number; moved: boolean } | null
   >(null);
   const [laneActive, setLaneActive] = useState(false);
+  const [laneSnap, setLaneSnap] = useState<number | null>(null);
 
   const laneTimeAt = (clientX: number) => {
     const el = laneRef.current;
@@ -177,9 +180,25 @@ export function TrackCard({
     if (Math.abs(dx) > 1) d.moved = true;
     if (d.mode === "move") {
       const dt = (dx / d.width) * d.dur;
-      const raw = Math.max(0, d.baseStart + dt);
-      const step = e.shiftKey ? 0.001 : 0.01;
-      onUpdate({ start: Math.max(0, Math.round(raw / step) * step) });
+      const rawStart = Math.max(0, d.baseStart + dt);
+      let newStart = rawStart;
+      let hit: number | null = null;
+      if (e.shiftKey) {
+        newStart = Math.round(rawStart / 0.001) * 0.001;
+      } else {
+        const rawPos = rawStart + offset;
+        let bestDiff = 0.04;
+        for (const target of snapTargets) {
+          const diff = Math.abs(rawPos - target);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            hit = target;
+          }
+        }
+        newStart = hit != null ? Math.max(0, hit - offset) : Math.round(rawStart / 0.01) * 0.01;
+      }
+      setLaneSnap(hit);
+      onUpdate({ start: Math.max(0, newStart) });
     } else {
       onSeek(laneTimeAt(e.clientX));
     }
@@ -187,6 +206,7 @@ export function TrackCard({
   const onLanePointerUp = (e: React.PointerEvent) => {
     laneDrag.current = null;
     setLaneActive(false);
+    setLaneSnap(null);
     e.stopPropagation();
   };
   // Only count effects the user actually dialled in, so the badge isn't always on.
@@ -451,6 +471,13 @@ export function TrackCard({
                 {fmt(pos)}
               </span>
             </div>
+            {/* snap guide */}
+            {laneSnap != null && (
+              <div
+                className="absolute top-0 bottom-0 w-px bg-[#2dd4bf] pointer-events-none"
+                style={{ left: `${Math.min(100, (laneSnap / laneDuration) * 100)}%` }}
+              />
+            )}
             {/* playhead */}
             <div
               className="absolute top-0 bottom-0 w-px bg-white/90 pointer-events-none"

@@ -1336,6 +1336,14 @@ export default function Studio() {
         onToggleLoop={() => setMaster((m) => ({ ...m, loopEnabled: !(m.loopEnabled ?? false) }))}
         onSetLoopStart={(s) => setMaster((m) => ({ ...m, loopStart: s }))}
         onSetLoopEnd={(s) => setMaster((m) => ({ ...m, loopEnd: s }))}
+        onAddMarker={() => {
+          const t = Math.round(playheadRef.current * 100) / 100;
+          setMaster((m) => ({
+            ...m,
+            markers: [...(m.markers ?? []), { name: `Marker ${(m.markers?.length ?? 0) + 1}`, time: t }],
+          }));
+          notify(`Marker added at ${t.toFixed(2)}s`);
+        }}
       />
 
       <input

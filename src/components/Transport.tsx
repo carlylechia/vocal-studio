@@ -49,6 +49,7 @@ export function Transport({
   onToggleLoop,
   onSetLoopStart,
   onSetLoopEnd,
+  onAddMarker,
 }: {
   isPlaying: boolean;
   isRecording: boolean;
@@ -78,6 +79,7 @@ export function Transport({
   onToggleLoop: () => void;
   onSetLoopStart: (s: number) => void;
   onSetLoopEnd: (s: number | null) => void;
+  onAddMarker: () => void;
 }) {
   const scrubRef = useRef<HTMLDivElement>(null);
   const pct = duration > 0 ? Math.min(100, (playhead / duration) * 100) : 0;
@@ -235,6 +237,13 @@ export function Transport({
               🔁
               <span className="hidden lg:inline">Loop</span>
             </button>
+            <button
+              onClick={onAddMarker}
+              className="h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border bg-white/[0.03] border-white/10 text-[#6f778b] hover:text-white"
+              title="Add a marker (baseline) at the playhead"
+            >
+              ⚑<span className="hidden lg:inline">Mark</span>
+            </button>
           </div>
           <button
             onClick={onImport}
@@ -254,6 +263,40 @@ export function Transport({
             <span className="hidden sm:inline">Track</span>
           </button>
         </div>
+      </div>
+
+      {/* mobile timing row — BPM / loop / marker available on phones too */}
+      <div className="flex md:hidden items-center gap-2 px-3 pb-2 text-[10px] text-[#6f778b] flex-wrap">
+        <label className="flex items-center gap-1">
+          BPM
+          <input
+            type="number"
+            min={40}
+            max={240}
+            step={1}
+            value={tempo}
+            onChange={(e) => onSetTempo(parseFloat(e.target.value) || 120)}
+            className="!w-12 !py-0.5 !px-1 !text-[10px] !rounded-md text-center tabular"
+          />
+        </label>
+        <button
+          onClick={onToggleLoop}
+          className={`h-7 px-2 rounded-md text-[10px] flex items-center gap-1 border transition ${
+            loopEnabled
+              ? "bg-[#f59e0b]/15 border-[#f59e0b]/40 text-[#fbbf24]"
+              : "bg-white/[0.03] border-white/10 text-[#6f778b]"
+          }`}
+          title="Loop a region"
+        >
+          🔁 Loop
+        </button>
+        <button
+          onClick={onAddMarker}
+          className="h-7 px-2 rounded-md text-[10px] border bg-white/[0.03] border-white/10 text-[#6f778b]"
+          title="Add a marker at the playhead"
+        >
+          ⚑ Mark
+        </button>
       </div>
 
       {loopEnabled && (

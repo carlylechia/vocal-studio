@@ -39,7 +39,14 @@ export function Timeline({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [snapLines, setSnapLines] = useState<number[]>([]);
   const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number; time: number } | null>(null);
-  const dragRef = useRef<{ id: string; baseStart: number; pointerStartX: number } | null>(null);
+  const dragRef = useRef<{
+    id: string;
+    mode: "move" | "left" | "right";
+    baseStart: number;
+    baseOffset: number;
+    baseTrimEnd: number;
+    pointerStartX: number;
+  } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const maxEnd = Math.max(4, ...tracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
@@ -69,7 +76,17 @@ export function Timeline({
     try {
       (e.target as Element).setPointerCapture?.(e.pointerId);
     } catch {}
-    dragRef.current = { id: t.id, baseStart: t.start ?? 0, pointerStartX: e.clientX };
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const nearLeft = e.clientX - rect.left < 8;
+    const nearRight = rect.right - e.clientX < 8;
+    dragRef.current = {
+      id: t.id,
+      mode: nearLeft ? "left" : nearRight ? "right" : "move",
+      baseStart: t.start ?? 0,
+      baseOffset: t.offset ?? 0,
+      baseTrimEnd: t.trimEnd ?? t.buffer?.duration ?? 0,
+      pointerStartX: e.clientX,
+    };
     setDraggingId(t.id);
   };
 
@@ -78,23 +95,64 @@ export function Timeline({
     if (!d) return;
     const dx = e.clientX - d.pointerStartX;
     const dt = dx / px;
+    if (d.mode === "left" || d.mode === "right") {
+      const t = tracks.find((x) => x.id === d.id);
+      const dur = t?.buffer?.duration ?? d.baseTrimEnd;
+      if (d.mode === "left") {
+        const next = Math.min(d.baseTrimEnd - 0.05, Math.max(0, d.baseOffset + dt));
+        onUpdate(d.id, { offset: next });
+      } else {
+        const next = Math.min(dur, Math.max(d.baseOffset + 0.05, d.baseTrimEnd + dt));
+        onUpdate(d.id, { trimEnd: next >= dur - 0.001 ? null : next });
+      }
+      return;
+    }
     const raw = d.baseStart + dt;
+    const me = tracks.find((t) => t.id === d.id);
+    const off = me?.offset ?? 0;
+    const myLen = me?.buffer ? Math.max(0.01, (me.trimEnd ?? me.buffer.duration) - off) : 0;
     let snapped = raw;
     if (snap) {
-      const grid = beat > 0 ? beat : 0.01;
-      snapped = Math.round(raw / grid) * grid;
+      // Snap to markers and to other clips' edges first (vocal/beat alignment),
+      // then fall back to the tempo grid.
+      const targets: number[] = markers.map((m) => m.time);
+      for (const o of tracks) {
+        if (o.id === d.id || !o.buffer) continue;
+        targets.push((o.start ?? 0) + (o.offset ?? 0));
+        targets.push((o.start ?? 0) + (o.trimEnd ?? o.buffer.duration));
+      }
+      const rawPos = raw + off;
+      const rawEnd = rawPos + myLen;
+      let best = 0;
+      let bestDiff = 0.04;
+      for (const target of targets) {
+        const dStart = Math.abs(rawPos - target);
+        if (dStart < bestDiff) {
+          bestDiff = dStart;
+          best = target - off;
+        }
+        const dEnd = Math.abs(rawEnd - target);
+        if (dEnd < bestDiff) {
+          bestDiff = dEnd;
+          best = target - myLen - off;
+        }
+      }
+      if (bestDiff < 0.04) {
+        snapped = best;
+      } else {
+        const grid = beat > 0 ? beat : 0.01;
+        snapped = Math.round(rawPos / grid) * grid - off;
+      }
     }
     snapped = Math.max(0, Math.round(snapped * 1000) / 1000);
-    const me = tracks.find((t) => t.id === d.id);
     const lines: number[] = [];
     if (me?.buffer) {
-      const myStart = snapped;
-      const myLen = (me.trimEnd ?? me.buffer.duration) - (me.offset ?? 0);
+      const myStart = snapped + off;
       const myEnd = myStart + myLen;
       for (const o of tracks) {
         if (o.id === d.id || !o.buffer) continue;
-        const oStart = o.start ?? 0;
-        const oEnd = oStart + ((o.trimEnd ?? o.buffer.duration) - (o.offset ?? 0));
+        const oStart = (o.start ?? 0) + (o.offset ?? 0);
+        const oEnd = (o.start ?? 0) + (o.trimEnd ?? o.buffer.duration);
         if (Math.abs(myStart - oStart) < 0.05) lines.push(oStart);
         if (Math.abs(myStart - oEnd) < 0.05) lines.push(oEnd);
         if (Math.abs(myEnd - oStart) < 0.05) lines.push(oStart);
@@ -277,7 +335,7 @@ export function Timeline({
                       }}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
-                      className={`absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
+                      className={`group absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
                         isDragging ? "border-white/70 shadow-lg" : selectedId === t.id ? "border-white/50" : "border-white/15"
                       }`}
                       style={{
@@ -286,8 +344,11 @@ export function Timeline({
                         background: `linear-gradient(180deg, ${t.color}cc, ${t.color}77)`,
                         boxShadow: isDragging ? `0 0 0 2px ${t.color}66` : "none",
                       }}
-                      title={slice ? "Click to slice" : "Drag to reposition · right-click for more"}
+                      title={slice ? "Click to slice" : "Drag to reposition · drag the edges to trim · right-click for more"}
                     >
+                      {/* trim grips */}
+                      <div className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/25 rounded-l" title="Trim start" />
+                      <div className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/25 rounded-r" title="Trim end" />
                       {t.loop && (
                         <div
                           className="absolute top-0 bottom-0 bg-white/20 border-x border-white/40 pointer-events-none"
@@ -446,7 +507,7 @@ export function Timeline({
       </div>
 
       <div className="text-[10px] text-[#6f778b] leading-relaxed">
-        Drag a clip to move it · turn on ✂ Slice and click a clip to cut at that point · click the ruler to move the playhead · double-click the ruler to add a marker. Nudge buttons shift by 10 / 100 ms for latency compensation. Position, loops and markers are saved with the project.
+        Drag a clip to move it · drag its edges to trim · turn on ✂ Slice and click a clip to cut at that point · click the ruler to move the playhead · double-click the ruler to add a marker. Nudge buttons shift by 10 / 100 ms for latency compensation. Position, loops and markers are saved with the project.
       </div>
     </div>
   );

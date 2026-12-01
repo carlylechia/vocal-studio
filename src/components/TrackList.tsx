@@ -77,6 +77,7 @@ export function TrackList({
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  const markerTargets = markers.map((m) => m.time);
 
   if (tracks.length === 0) {
     return (
@@ -115,6 +116,15 @@ export function TrackList({
           playhead={playhead}
           projectDuration={projectDuration}
           markers={markers}
+          snapTargets={[
+            ...markerTargets,
+            ...tracks
+              .filter((x) => x.id !== t.id && x.buffer)
+              .flatMap((x) => [
+                (x.start ?? 0) + (x.offset ?? 0),
+                (x.start ?? 0) + (x.trimEnd ?? x.buffer!.duration),
+              ]),
+          ]}
           recordingTarget={recordingTargetId === t.id}
           busy={busyTrackId === t.id ? busyLabel ?? "Processing…" : null}
           dragging={dragIdx === idx}
