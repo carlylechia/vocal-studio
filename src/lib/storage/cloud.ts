@@ -42,7 +42,7 @@ async function headers() {
 /* as base64 and rebuild a Blob on pull.                               */
 /* ------------------------------------------------------------------ */
 
-function arrayBufferToBase64(buf: ArrayBuffer): string {
+function arrayBufferToBase64(buf: ArrayBufferLike): string {
   const bytes = new Uint8Array(buf);
   let binary = "";
   const chunk = 0x8000;
@@ -57,6 +57,31 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+/* Compress WAV audio into the cloud JSON payload (gzip over base64) to keep
+   large audio inserts small enough for the Supabase/PostgREST write path. */
+async function gzipWavBase64(bytes: Uint8Array): Promise<string> {
+  try {
+    const cs = new CompressionStream("gzip");
+    const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(cs);
+    const buf = await new Response(stream).arrayBuffer();
+    return arrayBufferToBase64(buf);
+  } catch {
+    return arrayBufferToBase64(bytes.buffer);
+  }
+}
+
+async function gunzipWavBase64(b64: string): Promise<Uint8Array<ArrayBuffer>> {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const ds = new DecompressionStream("gzip");
+  const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(ds);
+  const buf = await new Response(stream).arrayBuffer();
+  const out = new Uint8Array(buf.byteLength);
+  out.set(new Uint8Array(buf));
+  return out;
 }
 
 function hasCloudAudio(buffer: any): boolean {
@@ -75,10 +100,14 @@ export async function serializeProjectForCloud(project: any): Promise<any> {
       if (buffer && typeof buffer.arrayBuffer === "function") {
         const arr = await buffer.arrayBuffer();
         if (arr.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
-        buffer = { __wavBase64: arrayBufferToBase64(arr), type: buffer.type || "audio/wav" };
+        const bytes = new Uint8Array(arr);
+        const compressed = await gzipWavBase64(bytes);
+        buffer = { __wavBase64: compressed, type: buffer.type || "audio/wav", encoding: "gzip" };
       } else if (buffer instanceof ArrayBuffer) {
         if (buffer.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
-        buffer = { __wavBase64: arrayBufferToBase64(buffer), type: "audio/wav" };
+        const bytes = new Uint8Array(buffer);
+        const compressed = await gzipWavBase64(bytes);
+        buffer = { __wavBase64: compressed, type: "audio/wav", encoding: "gzip" };
       } else if (!(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0)) {
         if (buffer) throw new Error(`Track "${t?.name || t?.id || "unknown"}" audio could not be serialized`);
         buffer = null;
@@ -95,7 +124,8 @@ export async function deserializeProjectFromCloud(data: any): Promise<any> {
     (data.tracks ?? []).map(async (t: any) => {
       let buffer = t?.buffer ?? null;
       if (buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string") {
-        const bytes = base64ToBytes(buffer.__wavBase64);
+        const rawB64 = buffer.__wavBase64;
+        const bytes = buffer.encoding === "gzip" ? await gunzipWavBase64(rawB64) : base64ToBytes(rawB64);
         buffer = new Blob([bytes], { type: buffer.type || "audio/wav" });
       } else if (typeof buffer === "string" && buffer.startsWith("data:")) {
         const res = await fetch(buffer);
@@ -124,6 +154,18 @@ function cloudErrorText(res: Response, fallback: string): Promise<string> {
   });
 }
 
+const CLOUD_FETCH_TIMEOUT_MS = 25000;
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CLOUD_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function cloudPushOnce(project: any): Promise<boolean> {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
@@ -136,7 +178,7 @@ async function cloudPushOnce(project: any): Promise<boolean> {
   }
   if (encodedAudioTracks === 0) {
     const existingUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
-    const existingRes = await fetch(existingUrl, { headers: await headers() });
+    const existingRes = await fetchWithTimeout(existingUrl, { headers: await headers() });
     if (!existingRes.ok) throw new Error(`Cloud upload preflight failed: ${await existingRes.text()}`);
     const existingRows = await existingRes.json();
     const existingTracks = Array.isArray(existingRows?.[0]?.data?.tracks) ? existingRows[0].data.tracks : [];
@@ -145,10 +187,15 @@ async function cloudPushOnce(project: any): Promise<boolean> {
       throw new Error("Cloud upload stopped: this project has no readable local audio, so the existing cloud recordings were protected");
     }
   }
-  const res = await fetch(url, {
+  const body = JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]);
+  const bodySizeMB = new Blob([body]).size / 1024 / 1024;
+  if (bodySizeMB > 8) {
+    throw new Error(`Cloud upload stopped: project payload is ${bodySizeMB.toFixed(2)} MB (too large for a single sync). Trim or split the project, or remove some tracks/audio before pushing.`);
+  }
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: await headers(),
-    body: JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]),
+    body,
   });
   if (!res.ok) throw new Error(await cloudErrorText(res, "Cloud push failed"));
 
@@ -157,7 +204,7 @@ async function cloudPushOnce(project: any): Promise<boolean> {
   // such as Blob -> {} before the user loses confidence in the backup.
   if (encodedAudioTracks > 0) {
     const verifyUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
-    const verifyRes = await fetch(verifyUrl, { headers: await headers() });
+    const verifyRes = await fetchWithTimeout(verifyUrl, { headers: await headers() });
     if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await cloudErrorText(verifyRes, "verify failed")}`);
     const rows = await verifyRes.json();
     const storedTracks = Array.isArray(rows?.[0]?.data?.tracks) ? rows[0].data.tracks : [];
@@ -197,7 +244,7 @@ async function cloudPullOnce(): Promise<any[]> {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}?select=data&order=updated_at.desc`;
-  const res = await fetch(url, { headers: await headers() });
+  const res = await fetchWithTimeout(url, { headers: await headers() });
   if (!res.ok) throw new Error(await res.text());
   const rows = await res.json();
   const out: any[] = [];
@@ -234,7 +281,7 @@ export async function cloudTest(): Promise<{ ok: boolean; message: string }> {
   const table = c.table || "projects";
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}?select=id&limit=1`;
   try {
-    const res = await fetch(url, { headers: { apikey: c.key, Authorization: `Bearer ${c.key}` } });
+    const res = await fetchWithTimeout(url, { headers: { apikey: c.key, Authorization: `Bearer ${c.key}` } });
     if (res.ok) return { ok: true, message: `Connected. ${table} table reachable.` };
     const text = await res.text();
     return { ok: false, message: `HTTP ${res.status}: ${text.slice(0, 200)}` };
@@ -247,12 +294,12 @@ export async function cloudPushAsset(asset: any) {
   if (!c.url) throw new Error("Cloud not configured");
   const table = "assets";
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: await headers(),
     body: JSON.stringify([{ id: asset.id, name: asset.name, type: asset.type, data: asset.data, created_at: new Date(asset.createdAt).toISOString() }]),
   });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new Error(await cloudErrorText(res, "Cloud push asset failed"));
   return true;
 }
 
@@ -261,7 +308,7 @@ export async function cloudPullAssets(): Promise<any[]> {
   if (!c.url) throw new Error("Cloud not configured");
   const table = "assets";
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${table}?select=id,name,type,data,created_at&order=created_at.desc`;
-  const res = await fetch(url, { headers: await headers() });
+  const res = await fetchWithTimeout(url, { headers: await headers() });
   if (!res.ok) throw new Error(await res.text());
   const rows = await res.json();
   return rows.map((r: any) => ({ id: r.id, name: r.name, type: r.type, data: r.data, createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now() }));
