@@ -1893,11 +1893,15 @@ export default function Studio() {
                     const localById = new Map(tracks.map((t) => [t.id, t]));
                     const remoteIds = new Set<string>();
                     let missingAudio = 0;
+                    let remoteAudioTracks = 0;
+                    let localAudioTracks = 0;
                     const merged: ProjectTrack[] = [];
+                    tracks.forEach((t) => { if (t.buffer) localAudioTracks++; });
                     for (const pt of remoteTracks) {
                       remoteIds.add(pt.id);
                       const local = localById.get(pt.id);
                       let buffer = pt.buffer ?? null;
+                      if (buffer) remoteAudioTracks++;
                       if (!buffer && local?.buffer) buffer = audioBufferToWav(local.buffer);
                       if (!buffer) missingAudio++;
                       merged.push({ ...pt, buffer });
@@ -1908,6 +1912,15 @@ export default function Studio() {
                       if (remoteIds.has(t.id)) continue;
                       merged.push(trackToProjectTrack(t));
                       keptLocal++;
+                    }
+
+                    // A legacy row can contain perfectly valid metadata but
+                    // no audio at all (`buffer: {}`). Never call that a
+                    // successful pull or replace a session with silence.
+                    if (remoteTracks.length > 0 && remoteAudioTracks === 0 && localAudioTracks === 0) {
+                      throw new Error(
+                        "This cloud copy contains track metadata but no audio files. Your current project was not changed. Re-import or push from the device that still has the recordings."
+                      );
                     }
 
                     // 3. Convert everything (and only then swap state) so a
