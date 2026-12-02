@@ -59,20 +59,28 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+function hasCloudAudio(buffer: any): boolean {
+  return !!(
+    buffer &&
+    ((typeof buffer.arrayBuffer === "function") ||
+      buffer instanceof ArrayBuffer ||
+      (typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0))
+  );
+}
+
 export async function serializeProjectForCloud(project: any): Promise<any> {
   const tracks = await Promise.all(
     (project?.tracks ?? []).map(async (t: any) => {
       let buffer = t?.buffer ?? null;
       if (buffer && typeof buffer.arrayBuffer === "function") {
-        try {
-          const arr = await buffer.arrayBuffer();
-          buffer = { __wavBase64: arrayBufferToBase64(arr), type: buffer.type || "audio/wav" };
-        } catch {
-          buffer = null;
-        }
+        const arr = await buffer.arrayBuffer();
+        if (arr.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
+        buffer = { __wavBase64: arrayBufferToBase64(arr), type: buffer.type || "audio/wav" };
       } else if (buffer instanceof ArrayBuffer) {
+        if (buffer.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
         buffer = { __wavBase64: arrayBufferToBase64(buffer), type: "audio/wav" };
-      } else if (!(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string")) {
+      } else if (!(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0)) {
+        if (buffer) throw new Error(`Track "${t?.name || t?.id || "unknown"}" audio could not be serialized`);
         buffer = null;
       }
       return { ...t, buffer };
@@ -108,12 +116,48 @@ export async function cloudPush(project: any) {
   if (!c.url) throw new Error("Cloud not configured");
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}`;
   const payload = await serializeProjectForCloud(project);
+  const sourceAudioTracks = (project?.tracks ?? []).filter((t: any) => hasCloudAudio(t?.buffer)).length;
+  const encodedAudioTracks = (payload?.tracks ?? []).filter((t: any) => hasCloudAudio(t?.buffer)).length;
+  if (sourceAudioTracks !== encodedAudioTracks) {
+    throw new Error(`Cloud upload stopped: ${sourceAudioTracks} audio track${sourceAudioTracks === 1 ? "" : "s"} became ${encodedAudioTracks} before upload`);
+  }
+  if (encodedAudioTracks === 0) {
+    const existingUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
+    const existingRes = await fetch(existingUrl, { headers: await headers() });
+    if (!existingRes.ok) throw new Error(`Cloud upload preflight failed: ${await existingRes.text()}`);
+    const existingRows = await existingRes.json();
+    const existingTracks = Array.isArray(existingRows?.[0]?.data?.tracks) ? existingRows[0].data.tracks : [];
+    const existingAudioTracks = existingTracks.filter((t: any) => hasCloudAudio(t?.buffer)).length;
+    if (existingAudioTracks > 0) {
+      throw new Error("Cloud upload stopped: this project has no readable local audio, so the existing cloud recordings were protected");
+    }
+  }
   const res = await fetch(url, {
     method: "POST",
     headers: await headers(),
     body: JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]),
   });
   if (!res.ok) throw new Error(await res.text());
+
+  // Do not trust a successful POST alone. Read the row back and verify that
+  // every audio payload survived the JSONB write. This catches regressions
+  // such as Blob -> {} before the user loses confidence in the backup.
+  if (encodedAudioTracks > 0) {
+    const verifyUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
+    const verifyRes = await fetch(verifyUrl, { headers: await headers() });
+    if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await verifyRes.text()}`);
+    const rows = await verifyRes.json();
+    const storedTracks = Array.isArray(rows?.[0]?.data?.tracks) ? rows[0].data.tracks : [];
+    const storedById = new Map<string, any>(storedTracks.map((t: any) => [t?.id, t] as [string, any]));
+    for (const uploaded of payload.tracks ?? []) {
+      const encoded = uploaded?.buffer;
+      if (!encoded || typeof encoded.__wavBase64 !== "string") continue;
+      const stored = storedById.get(uploaded.id)?.buffer;
+      if (!stored || stored.__wavBase64 !== encoded.__wavBase64) {
+        throw new Error(`Cloud upload verification failed for track "${uploaded.name || uploaded.id}"`);
+      }
+    }
+  }
   return true;
 }
 
