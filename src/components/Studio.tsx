@@ -226,6 +226,68 @@ export default function Studio() {
     if (isRecording && metronomeEnabled && !isPaused) startMetronome(playheadRef.current);
   }, [isPaused, isRecording, metronomeEnabled, startMetronome, master.tempo]);
 
+  // Auto-calibrate the recording latency (mic -> headphones/speakers) with a
+  // loopback probe: play a short tone through the mix while capturing the mic,
+  // then measure the delay between the scheduled tone and the captured onset.
+  const measureRecordingLatency = useCallback(async (): Promise<number> => {
+    const eng = engineRef.current;
+    const rec = recorderRef.current;
+    if (!eng || !rec?.stream) return 0;
+    try {
+      const ctx = eng.ctx;
+      const src = ctx.createMediaStreamSource(rec.stream);
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(dest);
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
+      const mr = new MediaRecorder(dest.stream, { mimeType: mime });
+      const chunks: Blob[] = [];
+      mr.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      const stopped = new Promise<void>((res) => { mr.onstop = () => res(); });
+      mr.start(100);
+      const t0 = ctx.currentTime;
+      const toneDur = 0.12;
+      const toneStart = ctx.currentTime + 0.2;
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 1400;
+      const g = ctx.createGain();
+      g.gain.value = 0.2;
+      osc.connect(g);
+      g.connect(ctx.destination);
+      g.connect(dest);
+      osc.start(toneStart);
+      osc.stop(toneStart + toneDur);
+      await new Promise<void>((res) => {
+        const iv = window.setInterval(() => { if (ctx.currentTime >= toneStart + toneDur + 0.25) { window.clearInterval(iv); res(); } }, 10);
+      });
+      mr.stop();
+      await stopped;
+      try { osc.stop(toneStart + 0.01); } catch {}
+      src.disconnect();
+      const blob = new Blob(chunks, { type: mime });
+      const audio = await ctx.decodeAudioData(await blob.arrayBuffer());
+      const data = audio.getChannelData(0);
+      const sr = audio.sampleRate;
+      const win = 128;
+      let maxRms = 0;
+      const rms: number[] = [];
+      for (let i = 0; i < data.length; i += win) {
+        const end = Math.min(data.length, i + win);
+        let s = 0;
+        for (let j = i; j < end; j++) { const v = data[j]; s += v * v; }
+        const r = Math.sqrt(s / Math.max(1, end - i));
+        rms.push(r);
+        if (r > maxRms) maxRms = r;
+      }
+      const thresh = maxRms * 0.25;
+      let onsetIdx = 0;
+      for (let i = 0; i < rms.length; i++) { if (rms[i] > thresh) { onsetIdx = i * win; break; } }
+      const latencySec = Math.max(0, onsetIdx / sr - (toneStart - t0));
+      return latencySec;
+    } catch {
+      return 0;
+    }
+  }, []);
+
   useEffect(() => {
     const eng = getEngine();
     if (!eng) return;
@@ -379,28 +441,38 @@ export default function Studio() {
       return;
     }
     recordArmingRef.current = false;
+    let latencySec = 0;
+    if (recordWithBacking) {
+      // Auto-calibrate latency with a loopback probe so a take recorded
+      // over an instrumental lands on the true timeline automatically.
+      latencySec = await measureRecordingLatency();
+    }
     // Capture the punch point *after* the mic is actually rolling, so a slow
     // permission prompt cannot shift the take early on the timeline.
     const wasPlaying = isPlayingRef.current;
     const punchStart = wasPlaying
       ? Math.max(0, playBaseRef.current + (eng.ctx.currentTime - playStartRef.current))
       : Math.max(0, playheadRef.current);
-    punchStartRef.current = punchStart;
+    // When a backing instrumental is playing/scheduled, shift the take by the
+    // auto-measured latency so the vocal lands on the true timeline instead of
+    // the (delayed) heard position.
+    const takeStart = recordWithBacking ? Math.max(0, punchStart + latencySec) : punchStart;
+    punchStartRef.current = takeStart;
     recordPausedTransportRef.current = false;
     recStartRef.current = performance.now();
     recPausedAtRef.current = 0;
     recPausedTotalRef.current = 0;
-    playheadRef.current = punchStart;
-    setPlayhead(punchStart);
+    playheadRef.current = takeStart;
+    setPlayhead(takeStart);
     setIsRecording(true);
     setIsPaused(false);
-    if (metronomeEnabled) startMetronome(punchStart);
+    if (metronomeEnabled) startMetronome(takeStart);
     if (!wasPlaying && recordWithBacking) {
       // Start the existing mix at the punch point so the performance is heard
       // in context (no separate playback from zero).
       startFromRef.current(punchStart);
     }
-  }, [metronomeEnabled, recordWithBacking, notify, startMetronome]);
+  }, [metronomeEnabled, recordWithBacking, measureRecordingLatency, notify, startMetronome]);
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
