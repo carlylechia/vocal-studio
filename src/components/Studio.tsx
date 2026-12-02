@@ -1931,9 +1931,10 @@ export default function Studio() {
                     setProjectsOpen(false);
 
                     const bits = ["Pulled from cloud"];
-                    if (missingAudio > 0) bits.push(`${missingAudio} track${missingAudio === 1 ? "" : "s"} had no audio in the cloud copy`);
+                    if (missingAudio > 0) bits.push(`${missingAudio} track${missingAudio === 1 ? "" : "s"} had no audio there — your local audio was kept`);
                     if (keptLocal > 0) bits.push(`${keptLocal} local-only track${keptLocal === 1 ? "" : "s"} kept`);
                     bits.push("previous project saved as a backup");
+                    if (missingAudio > 0) bits.push("press Push to cloud to repair the cloud copy");
                     notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
                   } catch (e: any) {
                     notify("Cloud pull failed: " + (e?.message ?? e) + " — your local project was not changed.", "err");
