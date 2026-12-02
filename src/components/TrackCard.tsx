@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "@/lib/audio/engine";
+import { getEngine } from "@/lib/audio/engine";
 import { listAssets, saveAsset, type Asset } from "@/lib/storage/assets";
 import { WaveformEditor, type Selection } from "./WaveformEditor";
 import { LevelMeter } from "./LevelMeter";
@@ -21,6 +22,8 @@ import {
   IconWave,
   IconGrid,
   IconTune,
+  IconEye,
+  IconEyeOff,
 } from "./icons";
 
 const KIND_LABEL: Record<Track["kind"], string> = {
@@ -263,6 +266,28 @@ export function TrackCard({
     onUpdate(p.data);
   };
 
+  const previewClip = () => {
+    if (!track.buffer || isPlaying) return;
+    const eng = getEngine();
+    if (!eng) return;
+    eng.resume();
+    const off = track.offset ?? 0;
+    const len = Math.max(0.2, Math.min(4, (track.trimEnd ?? track.buffer.duration) - off));
+    const node = eng.trackNodes.get(track.id);
+    // Audition even when the track is paused/muted, then restore the mix.
+    if (node) {
+      window.setTimeout(() => node.gain.gain.setTargetAtTime(track.gain, eng.ctx.currentTime, 0.01), 30);
+    }
+    eng.playTrack({ ...track, loop: false, playing: true, mute: false }, eng.ctx.currentTime + 0.03, off, len);
+    if (node) {
+      const audible = !track.mute && track.playing !== false ? track.gain : 0;
+      window.setTimeout(
+        () => node.gain.gain.setTargetAtTime(audible, eng.ctx.currentTime, 0.03),
+        (len + 0.12) * 1000
+      );
+    }
+  };
+
   // Is the current selection exactly the region this track is already looping?
   const selectionLooped =
     !!selection &&
@@ -378,6 +403,12 @@ export function TrackCard({
         {/* quick actions */}
         <div className={`track-actions ${menuOpen ? "open" : ""}`}>
           <div className="hidden sm:flex items-center gap-0.5">
+            <button className="icon-btn" title={isPlaying ? "Stop playback to preview" : "Preview this clip"} disabled={isPlaying || !track.buffer} onClick={(e) => { e.stopPropagation(); previewClip(); }}>
+              <IconPlay size={13} />
+            </button>
+            <button className="icon-btn" title={track.hidden ? "Show in workspace" : "Hide from workspace"} onClick={(e) => { e.stopPropagation(); onUpdate({ hidden: !track.hidden }); }}>
+              {track.hidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+            </button>
             <button className="icon-btn" title="Record into this track" onClick={(e) => { e.stopPropagation(); onRecord(); }}>
               <IconMic size={14} />
             </button>
@@ -435,6 +466,9 @@ export function TrackCard({
                 <div className="menu-sep" />
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onDuplicate(); }}>
                   <IconCopy size={14} /> Duplicate track
+                </button>
+                <button className="menu-item" onClick={() => { setMenuOpen(false); onUpdate({ hidden: !track.hidden }); }}>
+                  {track.hidden ? <IconEyeOff size={14} /> : <IconEye size={14} />} {track.hidden ? "Show in workspace" : "Hide from workspace"}
                 </button>
                 <button className="menu-item" onClick={() => { setMenuOpen(false); onExportStem(); }} disabled={!track.buffer}>
                   <IconDownload size={14} /> Export stem (WAV)

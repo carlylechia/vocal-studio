@@ -116,6 +116,15 @@ export default function Studio() {
   const recStartRef = useRef(0);
   const recPausedAtRef = useRef(0);
   const recPausedTotalRef = useRef(0);
+  /** timeline position where the current punch-in take began */
+  const punchStartRef = useRef(0);
+  /** true when pausing the take also paused the transport */
+  const recordPausedTransportRef = useRef(false);
+  /** guards against double-arming while the mic permission prompt is open */
+  const recordArmingRef = useRef(false);
+  /** stable access to callbacks defined later in this component */
+  const startFromRef = useRef<(pos: number) => void>(() => {});
+  const pauseRef = useRef<() => void>(() => {});
   const [busyTrackId, setBusyTrackId] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
@@ -140,21 +149,35 @@ export default function Studio() {
     if (!eng) return;
     engineRef.current = eng;
     recorderRef.current = new MicRecorder(eng.ctx);
-    recorderRef.current.onStop = async (blob, dur) => {
+    recorderRef.current.onStop = async (blob, _dur) => {
       const buf = await recorderRef.current!.blobToBuffer(blob, eng.ctx);
       const target = recordingTargetRef.current;
+      const punchStart = punchStartRef.current;
+      const prev = tracksRef.current;
+      let recorded: Track | null = null;
+
       if (target) {
-        setTracks((prev) =>
-          prev.map((t) => {
-            if (t.id !== target) return t;
-            const next = { ...t, buffer: buf, kind: "vocal" as const, offset: 0, trimEnd: null, start: 0 };
-            if (!t.buffer) eng.createTrackGraph(next);
-            eng.updateTrack(next);
-            return next;
-          })
-        );
-      } else {
-        const prev = tracksRef.current;
+        const existing = prev.find((t) => t.id === target);
+        if (existing) {
+          recorded = {
+            ...existing,
+            buffer: buf,
+            kind: "vocal",
+            offset: 0,
+            trimEnd: null,
+            start: punchStart,
+            playing: true,
+          };
+          const next = prev.map((t) => (t.id === target ? recorded! : t));
+          tracksRef.current = next;
+          setTracks(next);
+          if (!existing.buffer) eng.createTrackGraph(recorded);
+          eng.updateTrack(recorded);
+          eng.applyMix(next);
+        }
+      }
+
+      if (!recorded) {
         const t: Track = {
           id: newId(),
           name: `Take ${prev.length + 1}`,
@@ -183,16 +206,39 @@ export default function Studio() {
           sidechainTrigger: "mix",
           offset: 0,
           trimEnd: null,
-          start: 0,
+          start: punchStart,
           recordedAt: Date.now(),
           color: COLORS[prev.length % COLORS.length],
         };
+        recorded = t;
         const next = [...prev, t];
         tracksRef.current = next;
         setTracks(next);
         eng.createTrackGraph(t);
         eng.applyMix(next);
       }
+
+      // Punch-in: if the transport is still rolling, drop the take into the
+      // mix at its true timeline position instead of restarting the whole song.
+      if (isPlayingRef.current && recorded.buffer) {
+        const pos = Math.max(0, playBaseRef.current + (eng.ctx.currentTime - playStartRef.current));
+        const aStart = recorded.start ?? 0;
+        const aEnd = aStart + recorded.buffer.duration;
+        if (pos < aEnd - 0.01) {
+          const when = eng.ctx.currentTime + 0.03;
+          const bufferOffset = Math.max(0, pos - aStart);
+          const scheduleAt = when + Math.max(0, aStart - pos);
+          const remaining = aEnd - Math.max(pos, aStart);
+          if (remaining > 0.01) {
+            eng.playTrack({ ...recorded, playing: true }, scheduleAt, bufferOffset, remaining);
+          }
+        }
+      } else {
+        const end = punchStart + buf.duration;
+        playheadRef.current = end;
+        setPlayhead(end);
+      }
+
       setIsRecording(false);
       setIsPaused(false);
       setRecordingTargetId(null);
@@ -200,8 +246,8 @@ export default function Studio() {
       recStartRef.current = 0;
       recPausedAtRef.current = 0;
       recPausedTotalRef.current = 0;
-      playheadRef.current = 0;
-      setPlayhead(0);
+      punchStartRef.current = 0;
+      recordPausedTransportRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -210,10 +256,10 @@ export default function Studio() {
     if (!isRecording) return;
     const iv = setInterval(() => {
       setLevel(recorderRef.current?.getLevel() ?? 0);
-      if (!isPaused) {
+      if (!isPaused && !isPlayingRef.current) {
         const elapsed =
           (performance.now() - recStartRef.current - recPausedTotalRef.current) / 1000;
-        const pos = Math.max(0, elapsed);
+        const pos = punchStartRef.current + Math.max(0, elapsed);
         playheadRef.current = pos;
         setPlayhead(pos);
       }
@@ -231,42 +277,56 @@ export default function Studio() {
     }).catch(() => {});
   }, []);
 
-  const playBacking = useCallback((excludeId?: string) => {
+  const startRecord = useCallback(async (targetId?: string) => {
     const eng = engineRef.current;
     if (!eng) return;
-    backingSourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
-    backingSourcesRef.current = [];
-    const when = eng.ctx.currentTime + 0.08;
-    const anySolo = tracksRef.current.some((t) => t.solo);
-    tracksRef.current.forEach((t) => {
-      if (!t.buffer || t.id === excludeId) return;
-      if (t.mute || t.playing === false || (anySolo && !t.solo)) return;
-      const len = Math.max(0, (t.trimEnd ?? t.buffer.duration) - (t.offset ?? 0));
-      if (len <= 0.01) return;
-      const src = eng.playTrack(t, when + (t.start ?? 0) + (t.offset ?? 0), t.offset ?? 0, len);
-      if (src) backingSourcesRef.current.push(src);
-    });
-  }, []);
-
-  const startRecord = useCallback(async (targetId?: string) => {
-    await engineRef.current?.resume();
+    if (recordArmingRef.current) return;
+    if (recorderRef.current && recorderRef.current.state !== "idle") return;
+    recordArmingRef.current = true;
+    await eng.resume();
     recordingTargetRef.current = targetId || null;
     setRecordingTargetId(targetId || null);
-    setIsRecording(true);
-    setIsPaused(false);
+    try {
+      await recorderRef.current?.start();
+    } catch (e: any) {
+      recordArmingRef.current = false;
+      recordingTargetRef.current = null;
+      setRecordingTargetId(null);
+      notify("Microphone access failed: " + (e?.message ?? e), "err");
+      return;
+    }
+    recordArmingRef.current = false;
+    // Capture the punch point *after* the mic is actually rolling, so a slow
+    // permission prompt cannot shift the take early on the timeline.
+    const wasPlaying = isPlayingRef.current;
+    const punchStart = wasPlaying
+      ? Math.max(0, playBaseRef.current + (eng.ctx.currentTime - playStartRef.current))
+      : Math.max(0, playheadRef.current);
+    punchStartRef.current = punchStart;
+    recordPausedTransportRef.current = false;
     recStartRef.current = performance.now();
     recPausedAtRef.current = 0;
     recPausedTotalRef.current = 0;
-    await recorderRef.current?.start();
-    if (targetId && recordWithBacking) {
-      playBacking(targetId);
+    playheadRef.current = punchStart;
+    setPlayhead(punchStart);
+    setIsRecording(true);
+    setIsPaused(false);
+    if (!wasPlaying && recordWithBacking) {
+      // Start the existing mix at the punch point so the performance is heard
+      // in context (no separate playback from zero).
+      startFromRef.current(punchStart);
     }
-  }, [recordWithBacking, playBacking]);
+  }, [recordWithBacking, notify]);
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
     recPausedAtRef.current = performance.now();
     setIsPaused(true);
+    // Pause the transport with the mic so the take and the song stay aligned.
+    if (isPlayingRef.current) {
+      recordPausedTransportRef.current = true;
+      pauseRef.current();
+    }
   }, []);
 
   const resumeRecord = useCallback(() => {
@@ -274,6 +334,10 @@ export default function Studio() {
     if (recPausedAtRef.current) recPausedTotalRef.current += performance.now() - recPausedAtRef.current;
     recPausedAtRef.current = 0;
     setIsPaused(false);
+    if (recordPausedTransportRef.current) {
+      recordPausedTransportRef.current = false;
+      startFromRef.current(playheadRef.current);
+    }
   }, []);
 
   const stopRecord = useCallback(() => {
@@ -403,6 +467,10 @@ export default function Studio() {
     [startRaf]
   );
 
+  useEffect(() => {
+    startFromRef.current = startFrom;
+  }, [startFrom]);
+
   const play = useCallback(async () => {
     await engineRef.current?.resume();
     const dur = projectDuration();
@@ -426,6 +494,10 @@ export default function Studio() {
     playheadRef.current = pos;
     setPlayhead(pos);
   }, [currentPos, projectDuration]);
+
+  useEffect(() => {
+    pauseRef.current = pause;
+  }, [pause]);
 
   const stop = useCallback(() => {
     engineRef.current?.stopAllSources();
@@ -471,11 +543,35 @@ export default function Studio() {
       eng.applyMix(next);
       if (!isPlayingRef.current) return;
       if (turningOn) {
+        if (!t.buffer) return;
+        // Resume this clip at the *project* position, using its timeline start
+        // and trim offset. The old code treated the playhead as a buffer offset,
+        // which is why a re-enabled track jumped to a random spot.
         const pos = currentPos();
-        const clipStart = t.offset ?? 0;
-        const len = clipLength(t);
-        if (t.buffer && pos < len && !t.mute) {
-          eng.playTrack({ ...t, playing: true }, eng.ctx.currentTime + 0.03, clipStart + pos, len - pos);
+        const anySolo = next.some((x) => x.solo);
+        if (t.mute || (anySolo && !t.solo)) return;
+        const when = eng.ctx.currentTime + 0.03;
+        const off = t.offset ?? 0;
+        const aStart = (t.start ?? 0) + off;
+        const aEnd = (t.start ?? 0) + (t.trimEnd ?? t.buffer.duration);
+        if (t.loop) {
+          const ls = Math.max(off, t.loopStart ?? off);
+          const le = Math.max(
+            ls + 0.01,
+            Math.min(t.trimEnd ?? t.buffer.duration, t.loopEnd ?? t.trimEnd ?? t.buffer.duration)
+          );
+          const len = Math.max(0.01, le - ls);
+          const bufferPos = Math.max(off, pos - (t.start ?? 0));
+          const bufferOffset = bufferPos <= ls ? Math.min(bufferPos, ls) : ls + ((bufferPos - ls) % len);
+          const scheduleAt = when + Math.max(0, aStart - pos);
+          eng.playTrack({ ...t, playing: true }, scheduleAt, bufferOffset, undefined);
+        } else {
+          if (pos >= aEnd - 0.01) return;
+          const remaining = aEnd - Math.max(pos, aStart);
+          if (remaining <= 0.01) return;
+          const bufferOffset = off + Math.max(0, pos - aStart);
+          const scheduleAt = when + Math.max(0, aStart - pos);
+          eng.playTrack({ ...t, playing: true }, scheduleAt, bufferOffset, remaining);
         }
       } else {
         eng.stopTrack(id);
@@ -567,7 +663,8 @@ export default function Studio() {
     async (
       id: string,
       label: string,
-      fn: (buf: AudioBuffer, progress: (p: number) => void) => Promise<AudioBuffer> | AudioBuffer
+      fn: (buf: AudioBuffer, progress: (p: number) => void) => Promise<AudioBuffer> | AudioBuffer,
+      preview?: { start: number; end: number }
     ) => {
       const t = tracksRef.current.find((x) => x.id === id);
       if (!t?.buffer) return;
@@ -580,6 +677,42 @@ export default function Studio() {
         if (isPlayingRef.current) {
           const pos = currentPos();
           startFrom(pos);
+        } else {
+          // Instant audition: play the edited region through this track's FX so
+          // the change is heard immediately instead of editing blind.
+          const eng = engineRef.current;
+          if (eng) {
+            await eng.resume();
+            const from = Math.max(0, Math.min(preview?.start ?? 0, Math.max(0, out.duration - 0.05)));
+            const want = preview ? Math.max(0.35, preview.end - preview.start) : Math.min(6, out.duration);
+            const dur = Math.max(0.2, Math.min(want, out.duration - from));
+            const when = eng.ctx.currentTime + 0.04;
+            const anySolo = tracksRef.current.some((x) => x.solo);
+            const audibleGain = !t.mute && t.playing !== false && (!anySolo || t.solo) ? t.gain : 0;
+            const node = eng.trackNodes.get(id);
+            // Force the fader open for the audition even if the track is
+            // paused/muted, then restore its real mix state afterwards.
+            if (node) {
+              window.setTimeout(() => {
+                node.gain.gain.setTargetAtTime(t.gain, eng.ctx.currentTime, 0.01);
+              }, 30);
+            }
+            eng.playTrack(
+              { ...t, buffer: out, offset: 0, trimEnd: null, loop: false, playing: true, mute: false },
+              when,
+              from,
+              dur
+            );
+            if (node) {
+              window.setTimeout(() => {
+                node.gain.gain.setTargetAtTime(audibleGain, eng.ctx.currentTime, 0.03);
+              }, (dur + 0.12) * 1000);
+            }
+            // Park the playhead at the edit so the timeline stays honest.
+            const timelinePos = (t.start ?? 0) + from;
+            playheadRef.current = timelinePos;
+            setPlayhead(timelinePos);
+          }
         }
         notify(label + " applied");
       } catch (e: any) {
@@ -617,7 +750,7 @@ export default function Studio() {
           case "denoise":
             return denoiseBuffer(buf, 0.6, progress);
         }
-      });
+      }, { start, end });
     },
     [applyBufferEdit]
   );

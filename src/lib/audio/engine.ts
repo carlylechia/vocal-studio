@@ -22,6 +22,8 @@ export type Track = {
   pan: number; // -1..1
   mute: boolean;
   solo: boolean;
+  /** hidden from the workspace track list (still audible) */
+  hidden?: boolean;
   // simple per-track EQ
   eqLow: number; // dB
   eqMid: number;

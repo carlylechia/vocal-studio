@@ -18,6 +18,7 @@ export type ProjectTrack = {
   pan: number;
   mute: boolean;
   solo: boolean;
+  hidden?: boolean;
   eqLow: number;
   eqMid: number;
   eqHigh: number;
@@ -119,6 +120,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     pan: t.pan,
     mute: t.mute,
     solo: t.solo,
+    hidden: t.hidden ?? false,
     eqLow: t.eqLow,
     eqMid: t.eqMid,
     eqHigh: t.eqHigh,
@@ -160,6 +162,7 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     pan: pt.pan,
     mute: pt.mute,
     solo: pt.solo,
+    hidden: pt.hidden ?? false,
     eqLow: pt.eqLow,
     eqMid: pt.eqMid,
     eqHigh: pt.eqHigh,

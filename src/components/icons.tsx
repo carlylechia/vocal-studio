@@ -191,6 +191,19 @@ export const IconSpark = (p: IconProps) => (
     <path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9z" />
   </Svg>
 );
+export const IconEye = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" />
+    <circle cx="12" cy="12" r="2.6" />
+  </Svg>
+);
+export const IconEyeOff = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 3l18 18" />
+    <path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.2 3.8" />
+    <path d="M6.1 6.8A17.9 17.9 0 0 0 2.5 12s3.5 6 9.5 6a10.7 10.7 0 0 0 4.3-.9" />
+  </Svg>
+);
 export const IconSave = (p: IconProps) => (
   <Svg {...p}>
     <path d="M5 4.5h11L19.5 8v11.5H5z" />

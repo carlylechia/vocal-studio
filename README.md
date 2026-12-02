@@ -78,6 +78,8 @@ Persist projects across devices/browsers. Local-first: if not configured, everyt
    );
    alter table public.projects enable row level security;
    alter table public.assets enable row level security;
+   drop policy if exists "anon all" on public.projects;
+   drop policy if exists "anon all" on public.assets;
    create policy "anon all" on public.projects
      for all to anon using (true) with check (true);
    create policy "anon all" on public.assets

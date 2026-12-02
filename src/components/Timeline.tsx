@@ -39,6 +39,9 @@ export function Timeline({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [snapLines, setSnapLines] = useState<number[]>([]);
   const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number; time: number } | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenCount = tracks.filter((t) => t.hidden).length;
+  const visibleTracks = showHidden ? tracks : tracks.filter((t) => !t.hidden);
   const dragRef = useRef<{
     id: string;
     mode: "move" | "left" | "right";
@@ -116,7 +119,7 @@ export function Timeline({
       // Snap to markers and to other clips' edges first (vocal/beat alignment),
       // then fall back to the tempo grid.
       const targets: number[] = markers.map((m) => m.time);
-      for (const o of tracks) {
+      for (const o of visibleTracks) {
         if (o.id === d.id || !o.buffer) continue;
         targets.push((o.start ?? 0) + (o.offset ?? 0));
         targets.push((o.start ?? 0) + (o.trimEnd ?? o.buffer.duration));
@@ -149,7 +152,7 @@ export function Timeline({
     if (me?.buffer) {
       const myStart = snapped + off;
       const myEnd = myStart + myLen;
-      for (const o of tracks) {
+      for (const o of visibleTracks) {
         if (o.id === d.id || !o.buffer) continue;
         const oStart = (o.start ?? 0) + (o.offset ?? 0);
         const oEnd = (o.start ?? 0) + (o.trimEnd ?? o.buffer.duration);
@@ -206,6 +209,17 @@ export function Timeline({
           >
             ✂ Slice {slice ? "on" : "off"}
           </button>
+          {hiddenCount > 0 && (
+            <button
+              onClick={() => setShowHidden((v) => !v)}
+              className={`px-2 py-1 rounded text-[10px] border transition ${
+                showHidden ? "bg-white/10 border-white/20 text-white" : "bg-white/[0.04] border-white/10 text-[#8a90a2]"
+              }`}
+              title="Hidden tracks stay audible; this only changes what you see"
+            >
+              👁 {showHidden ? "Hide hidden" : `Show ${hiddenCount} hidden`}
+            </button>
+          )}
           <button
             onClick={() => {
               const id = selectedId ?? tracks.find((t) => t.buffer)?.id;
@@ -295,11 +309,13 @@ export function Timeline({
               ))}
             </div>
 
-            {tracks.length === 0 && (
-              <div className="py-10 text-center text-[#8a90a2] text-sm">No tracks yet.</div>
+            {visibleTracks.length === 0 && (
+              <div className="py-10 text-center text-[#8a90a2] text-sm">
+                {tracks.length === 0 ? "No tracks yet." : "All tracks are hidden — use “Show hidden” above."}
+              </div>
             )}
 
-            {tracks.map((t, i) => {
+            {visibleTracks.map((t, i) => {
               const start = t.start ?? 0;
               const off = t.offset ?? 0;
               const end = t.trimEnd ?? t.buffer?.duration ?? 0;

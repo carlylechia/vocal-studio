@@ -77,7 +77,10 @@ export function TrackList({
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
   const markerTargets = markers.map((m) => m.time);
+  const hiddenCount = tracks.filter((t) => t.hidden).length;
+  const visibleTracks = showHidden ? tracks : tracks.filter((t) => !t.hidden);
 
   if (tracks.length === 0) {
     return (
@@ -106,7 +109,17 @@ export function TrackList({
 
   return (
     <div className="space-y-2.5">
-      {tracks.map((t, idx) => (
+      {hiddenCount > 0 && (
+        <button
+          onClick={() => setShowHidden((s) => !s)}
+          className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-dashed border-white/10 text-[11px] text-[#7f879b] hover:text-white hover:border-white/20 transition"
+        >
+          {showHidden ? "Hide hidden tracks" : `Show ${hiddenCount} hidden track${hiddenCount > 1 ? "s" : ""}`}
+        </button>
+      )}
+      {visibleTracks.map((t) => {
+        const idx = tracks.indexOf(t);
+        return (
         <TrackCard
           key={t.id}
           track={t}
@@ -119,7 +132,7 @@ export function TrackList({
           snapTargets={[
             ...markerTargets,
             ...tracks
-              .filter((x) => x.id !== t.id && x.buffer)
+              .filter((x) => x.id !== t.id && x.buffer && !x.hidden)
               .flatMap((x) => [
                 (x.start ?? 0) + (x.offset ?? 0),
                 (x.start ?? 0) + (x.trimEnd ?? x.buffer!.duration),
@@ -165,7 +178,8 @@ export function TrackList({
           }}
           onDropFiles={(files) => onDropFilesInto(t.id, files)}
         />
-      ))}
+        );
+      })}
 
       <button
         onClick={onAddTrack}

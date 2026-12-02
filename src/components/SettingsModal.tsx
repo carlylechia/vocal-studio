@@ -60,14 +60,26 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           </p>
           <details className="text-xs text-[#8a90a2] mb-2">
             <summary className="cursor-pointer text-[#b9a6ff]">Show setup SQL</summary>
-            <pre className="mt-1 bg-[#0b0d12] rounded p-2 overflow-x-auto text-[10px]">{`create table public.projects (
+            <pre className="mt-1 bg-[#0b0d12] rounded p-2 overflow-x-auto text-[10px]">{`create table if not exists public.projects (
   id text primary key,
   name text,
   data jsonb not null,
   updated_at timestamptz default now()
 );
+create table if not exists public.assets (
+  id text primary key,
+  name text,
+  type text,
+  data jsonb not null,
+  created_at timestamptz default now()
+);
 alter table public.projects enable row level security;
+alter table public.assets enable row level security;
+drop policy if exists "anon all" on public.projects;
+drop policy if exists "anon all" on public.assets;
 create policy "anon all" on public.projects
+  for all to anon using (true) with check (true);
+create policy "anon all" on public.assets
   for all to anon using (true) with check (true);`}</pre>
           </details>
           <input value={cloud.url} onChange={(e) => setCloud({ ...cloud, url: e.target.value })} placeholder="https://xxxx.supabase.co" className="w-full bg-[#0b0d12] border border-white/10 rounded px-3 py-2 text-sm mb-2" />
