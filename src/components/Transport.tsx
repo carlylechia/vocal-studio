@@ -32,6 +32,7 @@ export function Transport({
   recordWithBacking,
   metronomeEnabled,
   tempo,
+  tapBpm,
   loopEnabled,
   loopStart,
   loopEnd,
@@ -46,6 +47,7 @@ export function Transport({
   onAddTrack,
   onToggleBacking,
   onToggleMetronome,
+  onTapTempo,
   onSeek,
   onSetTempo,
   onToggleLoop,
@@ -64,6 +66,7 @@ export function Transport({
   recordWithBacking: boolean;
   metronomeEnabled: boolean;
   tempo: number;
+  tapBpm: number | null;
   loopEnabled: boolean;
   loopStart: number;
   loopEnd: number | null;
@@ -78,6 +81,7 @@ export function Transport({
   onAddTrack: () => void;
   onToggleBacking: () => void;
   onToggleMetronome: () => void;
+  onTapTempo: () => void;
   onSeek: (sec: number) => void;
   onSetTempo: (bpm: number) => void;
   onToggleLoop: () => void;
@@ -243,6 +247,15 @@ export function Transport({
               />
             </label>
             <button
+              onClick={onTapTempo}
+              className="h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border bg-white/[0.03] border-white/10 text-[#8a90a2] hover:text-white"
+              title="Tap tempo — tap at beat speed to set the BPM (works with the recording click)"
+              aria-label="Tap tempo"
+            >
+              <span>👆</span>
+              <span className="hidden lg:inline">{tapBpm ? `Tap ${tapBpm}` : "Tap"}</span>
+            </button>
+            <button
               onClick={onToggleLoop}
               className={`h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border transition ${
                 loopEnabled
@@ -306,6 +319,13 @@ export function Transport({
           title="Loop a region"
         >
           🔁 Loop
+        </button>
+        <button
+          onClick={onTapTempo}
+          className="h-7 px-2 rounded-md text-[10px] flex items-center gap-1 border bg-white/[0.03] border-white/10 text-[#6f778b]"
+          title="Tap tempo — tap at beat speed to set the BPM"
+        >
+          👆 Tap {tapBpm ? tapBpm : ""}
         </button>
         <button
           onClick={onAddMarker}

@@ -97,6 +97,8 @@ export default function Studio() {
   const backingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const metronomeTimerRef = useRef<number | null>(null);
   const metronomeBeatRef = useRef(0);
+  const tapTimesRef = useRef<number[]>([]);
+  const [tapBpm, setTapBpm] = useState<number | null>(null);
   const [detailTrackId, setDetailTrackId] = useState<string | null>(null);
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
@@ -200,9 +202,27 @@ export default function Studio() {
     setMetronomeEnabled((v) => !v);
   }, [isPaused, isRecording, metronomeEnabled, startMetronome, stopMetronome]);
 
+  // Tap tempo: consecutive taps within the window set the BPM from the
+  // average interval between the last two taps.
+  const handleTapTempo = useCallback(() => {
+    const now = performance.now();
+    const taps = tapTimesRef.current;
+    const last = taps.length ? taps[taps.length - 1] : null;
+    const next = (!last || now - last > 2000 ? [now] : [...taps, now]).slice(-4);
+    tapTimesRef.current = next;
+    if (next.length < 2) return;
+    const t1 = next[next.length - 2];
+    const t2 = next[next.length - 1];
+    const bpm = Math.round(60000 / Math.max(1, t2 - t1));
+    const clamped = Math.max(40, Math.min(240, bpm));
+    setTapBpm(clamped);
+    setMaster((m) => ({ ...m, tempo: clamped }));
+    notify(`Tap tempo → ${clamped} BPM`, "ok");
+  }, [notify]);
+
   useEffect(() => {
     if (isRecording && metronomeEnabled && !isPaused) startMetronome(playheadRef.current);
-  }, [isPaused, isRecording, metronomeEnabled, startMetronome]);
+  }, [isPaused, isRecording, metronomeEnabled, startMetronome, master.tempo]);
 
   useEffect(() => {
     const eng = getEngine();
@@ -1655,6 +1675,8 @@ export default function Studio() {
         onAddTrack={() => addTrack("vocal")}
         onToggleBacking={() => setRecordWithBacking((v) => !v)}
         onToggleMetronome={toggleMetronome}
+        onTapTempo={handleTapTempo}
+        tapBpm={tapBpm}
         onSeek={seek}
         onSetTempo={(bpm) => setMaster((m) => ({ ...m, tempo: bpm }))}
         onToggleLoop={() => setMaster((m) => ({ ...m, loopEnabled: !(m.loopEnabled ?? false) }))}

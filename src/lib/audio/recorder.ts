@@ -65,8 +65,12 @@ export class MicRecorder {
     }
   }
 
-  get state(): "idle" | "recording" | "paused" {
-    return (this.mediaRecorder?.state as any) || "idle";
+  get state(): RecorderState {
+    const s = this.mediaRecorder?.state as string | undefined;
+    // MediaRecorder reports "inactive" after stop(); treat that (and any
+    // uninitialized state) as "idle" so the next take can start immediately.
+    if (s === "inactive" || s === "uninitialized") return "idle";
+    return (s as RecorderState) || "idle";
   }
 
   getLevel(): number {
