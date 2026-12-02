@@ -27,9 +27,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { k: "huggingface", label: "HuggingFace token", placeholder: "hf_..." },
   ];
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-50 p-3 overflow-y-auto" onClick={onClose}>
       <div
-        className="bg-[#141821] rounded-xl p-6 w-full max-w-lg border border-white/10"
+        className="bg-[#141821] rounded-xl p-6 w-full max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-y-auto scrollbar"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex justify-between items-center mb-4">
