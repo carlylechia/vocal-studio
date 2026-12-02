@@ -111,7 +111,20 @@ export async function deserializeProjectFromCloud(data: any): Promise<any> {
   return { ...data, tracks };
 }
 
-export async function cloudPush(project: any) {
+function cloudErrorText(res: Response, fallback: string): Promise<string> {
+  return res.text().then((t) => {
+    try {
+      const j = JSON.parse(t);
+      const code = j?.code ? ` (code ${j.code})` : "";
+      const msg = j?.message || j?.error_description || t;
+      return `${msg}${code}`;
+    } catch {
+      return t || fallback;
+    }
+  });
+}
+
+async function cloudPushOnce(project: any): Promise<boolean> {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}`;
@@ -137,7 +150,7 @@ export async function cloudPush(project: any) {
     headers: await headers(),
     body: JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]),
   });
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new Error(await cloudErrorText(res, "Cloud push failed"));
 
   // Do not trust a successful POST alone. Read the row back and verify that
   // every audio payload survived the JSONB write. This catches regressions
@@ -145,7 +158,7 @@ export async function cloudPush(project: any) {
   if (encodedAudioTracks > 0) {
     const verifyUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
     const verifyRes = await fetch(verifyUrl, { headers: await headers() });
-    if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await verifyRes.text()}`);
+    if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await cloudErrorText(verifyRes, "verify failed")}`);
     const rows = await verifyRes.json();
     const storedTracks = Array.isArray(rows?.[0]?.data?.tracks) ? rows[0].data.tracks : [];
     const storedById = new Map<string, any>(storedTracks.map((t: any) => [t?.id, t] as [string, any]));
@@ -161,7 +174,26 @@ export async function cloudPush(project: any) {
   return true;
 }
 
-export async function cloudPull(): Promise<any[]> {
+// Push with bounded retries: transient server-side cancels / network drops
+// (e.g. Postgres 57014 query_canceled) are retried with backoff. The upsert is
+// idempotent (merge-duplicates by primary key), so retries are safe.
+export async function cloudPush(project: any, attempt = 0): Promise<boolean> {
+  const MAX_ATTEMPTS = 3;
+  const RETRYABLE = /57014|fetch|network|timeout|timed out|503|504|429|ECONN|ENOTFOUND|socket|reset/i;
+  try {
+    return await cloudPushOnce(project);
+  } catch (e: any) {
+    const msg = e?.message ?? String(e);
+    const retryable = RETRYABLE.test(msg);
+    if (retryable && attempt < MAX_ATTEMPTS - 1) {
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      return cloudPush(project, attempt + 1);
+    }
+    throw e;
+  }
+}
+
+async function cloudPullOnce(): Promise<any[]> {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}?select=data&order=updated_at.desc`;
@@ -177,6 +209,23 @@ export async function cloudPull(): Promise<any[]> {
     }
   }
   return out;
+}
+
+// Pull with bounded retries for transient cloud errors (e.g. Postgres 57014).
+export async function cloudPull(attempt = 0): Promise<any[]> {
+  const MAX_ATTEMPTS = 3;
+  const RETRYABLE = /57014|fetch|network|timeout|timed out|503|504|429|ECONN|ENOTFOUND|socket|reset/i;
+  try {
+    return await cloudPullOnce();
+  } catch (e: any) {
+    const msg = e?.message ?? String(e);
+    const retryable = RETRYABLE.test(msg);
+    if (retryable && attempt < MAX_ATTEMPTS - 1) {
+      await new Promise((r) => setTimeout(r, 2000));
+      return cloudPull(attempt + 1);
+    }
+    throw e;
+  }
 }
 
 export async function cloudTest(): Promise<{ ok: boolean; message: string }> {
