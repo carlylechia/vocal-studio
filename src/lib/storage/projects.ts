@@ -19,6 +19,8 @@ export type ProjectTrack = {
   mute: boolean;
   solo: boolean;
   hidden?: boolean;
+  /** clips sharing this group render in one timeline row */
+  clipGroup?: string;
   eqLow: number;
   eqMid: number;
   eqHigh: number;
@@ -137,6 +139,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     sidechainAmount: t.sidechainAmount,
     sidechainTrigger: t.sidechainTrigger,
     buffer: t.buffer ? audioBufferToWav(t.buffer) : null,
+    clipGroup: t.clipGroup ?? undefined,
   };
 }
 
@@ -144,7 +147,11 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
   let buffer: AudioBuffer | null = null;
   if (pt.buffer) {
     try {
-      if (typeof (pt.buffer as any).arrayBuffer === "function") {
+      // Cloud pull already decodes PCM16 into an AudioBuffer; IndexedDB
+      // stores Blobs (WAV) which need decoding.
+      if (typeof (pt.buffer as any).getChannelData === "function") {
+        buffer = pt.buffer as unknown as AudioBuffer;
+      } else if (typeof (pt.buffer as any).arrayBuffer === "function") {
         const arr = await (pt.buffer as Blob).arrayBuffer();
         buffer = await ctx.decodeAudioData(arr);
       }
@@ -172,6 +179,7 @@ export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, e
     mute: pt.mute,
     solo: pt.solo,
     hidden: pt.hidden ?? false,
+    clipGroup: pt.clipGroup,
     eqLow: pt.eqLow,
     eqMid: pt.eqMid,
     eqHigh: pt.eqHigh,

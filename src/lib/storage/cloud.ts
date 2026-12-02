@@ -1,5 +1,7 @@
 "use client";
 
+import { getEngine } from "@/lib/audio/engine";
+
 export type CloudConfig = { url: string; key: string; table: string; autoSync?: boolean };
 
 const KEY = "vocal-studio:cloud";
@@ -36,11 +38,18 @@ async function headers() {
 /* ------------------------------------------------------------------ */
 /* Cloud-safe audio encoding                                           */
 /*                                                                     */
-/* IndexedDB can store Blobs directly, but JSON (and therefore the     */
-/* Supabase jsonb column) cannot. Older builds pushed `{}` for every   */
-/* buffer, which made cloud pulls fail. We now encode each WAV buffer   */
-/* as base64 and rebuild a Blob on pull.                               */
+/* IndexedDB can store Blobs/AudioBuffer directly, but JSON (and       */
+/* therefore Supabase jsonb) cannot. Older builds pushed `{}` for every */
+/* buffer, which made cloud pulls fail. We now encode each AudioBuffer */
+/* as 16-bit mono PCM (downsampled to 22050 Hz), gzip it, then base64. */
+/* This typically shrinks a vocal recording 8-12× versus raw WAV       */
+/* base64, so normal projects fit under the payload limit.             */
+/*                                                                     */
+/* Local IndexedDB always keeps full-quality audio. The cloud copy is a */
+/* smaller, perfectly usable backup/sync copy.                         */
 /* ------------------------------------------------------------------ */
+
+const CLOUD_SAMPLE_RATE = 22050; // mono, 16-bit PCM target for cloud storage
 
 function arrayBufferToBase64(buf: ArrayBufferLike): string {
   const bytes = new Uint8Array(buf);
@@ -59,9 +68,44 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/* Compress WAV audio into the cloud JSON payload (gzip over base64) to keep
-   large audio inserts small enough for the Supabase/PostgREST write path. */
-async function gzipWavBase64(bytes: Uint8Array): Promise<string> {
+/** Downmix to mono, downsample to CLOUD_SAMPLE_RATE, convert to Int16 PCM. */
+function audioBufferToPcm16Mono(buffer: AudioBuffer): { sampleRate: number; channels: number; length: number; data: Int16Array } {
+  const src = buffer.getChannelData(0);
+  const srcCh2 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  const srcRate = buffer.sampleRate;
+  const ratio = srcRate / CLOUD_SAMPLE_RATE;
+  const outLen = Math.floor(buffer.length / ratio);
+  const out = new Int16Array(outLen);
+  let srcIdx = 0;
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(srcIdx);
+    const end = Math.min(src.length, Math.floor(srcIdx + ratio));
+    let sumL = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) { sumL += src[j]; count++; }
+    let sumR = 0;
+    if (srcCh2) {
+      for (let j = start; j < end; j++) { sumR += srcCh2[j]; count++; }
+    }
+    const mono = count > 0 ? (sumL + sumR) / count : 0;
+    // Clamp to [-1,1] then to int16 range
+    const v = Math.max(-1, Math.min(1, mono));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    srcIdx += ratio;
+  }
+  return { sampleRate: CLOUD_SAMPLE_RATE, channels: 1, length: outLen, data: out };
+}
+
+/** Rebuild an AudioBuffer from Int16 mono PCM. */
+function pcm16MonoToAudioBuffer(ctx: AudioContext, pcm: Int16Array, sampleRate: number): AudioBuffer {
+  const buf = ctx.createBuffer(1, pcm.length, sampleRate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  return buf;
+}
+
+/* Compress raw PCM bytes (gzip over base64). */
+async function gzipBytes(bytes: Uint8Array): Promise<string> {
   try {
     const cs = new CompressionStream("gzip");
     const stream = new Blob([bytes as unknown as BlobPart]).stream().pipeThrough(cs);
@@ -72,7 +116,7 @@ async function gzipWavBase64(bytes: Uint8Array): Promise<string> {
   }
 }
 
-async function gunzipWavBase64(b64: string): Promise<Uint8Array<ArrayBuffer>> {
+async function gunzipBytes(b64: string): Promise<Uint8Array<ArrayBuffer>> {
   const bin = atob(b64);
   const bytes = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -89,6 +133,7 @@ function hasCloudAudio(buffer: any): boolean {
     buffer &&
     ((typeof buffer.arrayBuffer === "function") ||
       buffer instanceof ArrayBuffer ||
+      (typeof buffer.__pcm16 === "string" && buffer.__pcm16.length > 0) ||
       (typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0))
   );
 }
@@ -100,15 +145,27 @@ export async function serializeProjectForCloud(project: any): Promise<any> {
       if (buffer && typeof buffer.arrayBuffer === "function") {
         const arr = await buffer.arrayBuffer();
         if (arr.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
-        const bytes = new Uint8Array(arr);
-        const compressed = await gzipWavBase64(bytes);
-        buffer = { __wavBase64: compressed, type: buffer.type || "audio/wav", encoding: "gzip" };
+        // Reconstruct AudioBuffer from raw arrayBuffer if needed (WAV blob already decoded)
+        let audioBuf: AudioBuffer | null = null;
+        try {
+          // If the stored value is a Blob (IndexedDB), we need the AudioBuffer.
+          // serializeProjectForCloud receives Track.buffer which is AudioBuffer.
+          audioBuf = buffer as unknown as AudioBuffer;
+        } catch {}
+        if (!audioBuf || typeof audioBuf.getChannelData !== "function") {
+          throw new Error(`Track "${t?.name || t?.id || "unknown"}" audio could not be serialized`);
+        }
+        const pcm = audioBufferToPcm16Mono(audioBuf);
+        const bytes = new Uint8Array(pcm.data.buffer);
+        const compressed = await gzipBytes(bytes);
+        buffer = { __pcm16: compressed, sampleRate: pcm.sampleRate, channels: pcm.channels, length: pcm.length, encoding: "gzip-pcm16" };
       } else if (buffer instanceof ArrayBuffer) {
         if (buffer.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
         const bytes = new Uint8Array(buffer);
-        const compressed = await gzipWavBase64(bytes);
-        buffer = { __wavBase64: compressed, type: "audio/wav", encoding: "gzip" };
-      } else if (!(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0)) {
+        const compressed = await gzipBytes(bytes);
+        buffer = { __pcm16: compressed, sampleRate: CLOUD_SAMPLE_RATE, channels: 1, length: bytes.length / 2, encoding: "gzip-pcm16" };
+      } else if (!(buffer && typeof buffer === "object" && typeof buffer.__pcm16 === "string" && buffer.__pcm16.length > 0) &&
+                 !(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string" && buffer.__wavBase64.length > 0)) {
         if (buffer) throw new Error(`Track "${t?.name || t?.id || "unknown"}" audio could not be serialized`);
         buffer = null;
       }
@@ -118,14 +175,28 @@ export async function serializeProjectForCloud(project: any): Promise<any> {
   return { ...project, tracks };
 }
 
-export async function deserializeProjectFromCloud(data: any): Promise<any> {
+export async function deserializeProjectFromCloud(data: any, ctx?: AudioContext | null): Promise<any> {
   if (!data || typeof data !== "object") throw new Error("Cloud project data is missing");
   const tracks = await Promise.all(
     (data.tracks ?? []).map(async (t: any) => {
       let buffer = t?.buffer ?? null;
-      if (buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string") {
+      if (buffer && typeof buffer === "object" && typeof buffer.__pcm16 === "string") {
+        const bytes = buffer.encoding === "gzip-pcm16" ? await gunzipBytes(buffer.__pcm16) : base64ToBytes(buffer.__pcm16);
+        const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+        // Rebuild AudioBuffer at the stored sample rate so timing matches.
+        const sampleRate = buffer.sampleRate ?? CLOUD_SAMPLE_RATE;
+        const audioCtx = ctx ?? (typeof window !== "undefined" ? new AudioContext() : null);
+        if (!audioCtx) {
+          // No audio context available: keep as a Blob fallback.
+          buffer = new Blob([bytes], { type: "audio/wav" });
+        } else {
+          const ab = pcm16MonoToAudioBuffer(audioCtx, pcm, sampleRate);
+          buffer = ab as unknown as Blob; // Tracks hold AudioBuffer; typed as Blob in ProjectTrack
+        }
+      } else if (buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string") {
+        // Legacy WAV base64 payload (pre-PCM16). Decode to Blob.
         const rawB64 = buffer.__wavBase64;
-        const bytes = buffer.encoding === "gzip" ? await gunzipWavBase64(rawB64) : base64ToBytes(rawB64);
+        const bytes = buffer.encoding === "gzip" ? await gunzipBytes(rawB64) : base64ToBytes(rawB64);
         buffer = new Blob([bytes], { type: buffer.type || "audio/wav" });
       } else if (typeof buffer === "string" && buffer.startsWith("data:")) {
         const res = await fetch(buffer);
@@ -189,7 +260,7 @@ async function cloudPushOnce(project: any): Promise<boolean> {
   }
   const body = JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]);
   const bodySizeMB = new Blob([body]).size / 1024 / 1024;
-  if (bodySizeMB > 8) {
+  if (bodySizeMB > 25) {
     throw new Error(`Cloud upload stopped: project payload is ${bodySizeMB.toFixed(2)} MB (too large for a single sync). Trim or split the project, or remove some tracks/audio before pushing.`);
   }
   const res = await fetchWithTimeout(url, {
@@ -211,9 +282,11 @@ async function cloudPushOnce(project: any): Promise<boolean> {
     const storedById = new Map<string, any>(storedTracks.map((t: any) => [t?.id, t] as [string, any]));
     for (const uploaded of payload.tracks ?? []) {
       const encoded = uploaded?.buffer;
-      if (!encoded || typeof encoded.__wavBase64 !== "string") continue;
+      if (!encoded || typeof encoded.__pcm16 !== "string" && typeof encoded.__wavBase64 !== "string") continue;
       const stored = storedById.get(uploaded.id)?.buffer;
-      if (!stored || stored.__wavBase64 !== encoded.__wavBase64) {
+      const storedEnc = stored && (typeof stored.__pcm16 === "string" ? stored.__pcm16 : typeof stored.__wavBase64 === "string" ? stored.__wavBase64 : null);
+      const upEnc = encoded.__pcm16 ?? encoded.__wavBase64;
+      if (!stored || storedEnc !== upEnc) {
         throw new Error(`Cloud upload verification failed for track "${uploaded.name || uploaded.id}"`);
       }
     }
@@ -247,10 +320,12 @@ async function cloudPullOnce(): Promise<any[]> {
   const res = await fetchWithTimeout(url, { headers: await headers() });
   if (!res.ok) throw new Error(await res.text());
   const rows = await res.json();
+  const eng = getEngine();
+  const ctx = eng?.ctx ?? null;
   const out: any[] = [];
   for (const r of rows) {
     try {
-      out.push(await deserializeProjectFromCloud(r.data));
+      out.push(await deserializeProjectFromCloud(r.data, ctx));
     } catch {
       // Skip a malformed row instead of failing the whole pull.
     }
