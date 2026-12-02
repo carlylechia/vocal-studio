@@ -24,6 +24,8 @@ export type Track = {
   solo: boolean;
   /** hidden from the workspace track list (still audible) */
   hidden?: boolean;
+  /** clips sharing this groupId render in one timeline row (slices of the same source) */
+  clipGroup?: string;
   // simple per-track EQ
   eqLow: number; // dB
   eqMid: number;

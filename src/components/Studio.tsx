@@ -915,6 +915,9 @@ export default function Studio() {
   );
 
   const splitAt = useCallback(
+    // Single cut at a point: separates the clip into two clips that stay in
+    // the same timeline row (same clipGroup) so each can be moved / edited
+    // independently. Does NOT force the pieces onto separate track rows.
     (id: string, splitTime: number) => {
       const t = tracksRef.current.find((x) => x.id === id);
       if (!t?.buffer) return;
@@ -930,16 +933,18 @@ export default function Studio() {
       const splitBuf = splitTime - start;
       const bufA = trimBuffer(t.buffer, off, splitBuf);
       const bufB = trimBuffer(t.buffer, splitBuf, end);
+      // Both pieces share a clipGroup so the timeline renders them in one row.
+      const group = t.clipGroup ?? newId();
       const colorA = t.color;
-      const colorB = COLORS[(tracksRef.current.length + 1) % COLORS.length];
       const trackA: Track = {
         ...t,
         id: newId(),
-        name: `${t.name} (1)`,
+        name: `${t.name} · A`,
         buffer: bufA,
         offset: 0,
         trimEnd: null,
         start: aStart,
+        clipGroup: group,
         loop: false,
         loopStart: undefined,
         loopEnd: undefined,
@@ -948,21 +953,20 @@ export default function Studio() {
       const trackB: Track = {
         ...t,
         id: newId(),
-        name: `${t.name} (2)`,
+        name: `${t.name} · B`,
         buffer: bufB,
         offset: 0,
         trimEnd: null,
         start: start + splitBuf,
+        clipGroup: group,
         loop: false,
         loopStart: undefined,
         loopEnd: undefined,
-        color: colorB,
+        color: t.color,
       };
       setTracks((prev) => {
-        const idx = prev.findIndex((x) => x.id === id);
-        const next = [...prev];
-        if (idx >= 0) next.splice(idx, 1, trackA, trackB);
-        else next.push(trackA, trackB);
+        const next = prev.filter((x) => x.id !== id);
+        next.push(trackA, trackB);
         tracksRef.current = next;
         return next;
       });
@@ -970,7 +974,89 @@ export default function Studio() {
       engineRef.current?.createTrackGraph(trackA);
       engineRef.current?.createTrackGraph(trackB);
       engineRef.current?.applyMix(tracksRef.current);
-      notify("Split into two clips — drag each to reposition.");
+      notify("Split into two clips — drag each independently in the timeline.");
+    },
+    [notify]
+  );
+
+  // Double cut (range selection): cuts out [cutStart, cutEnd] into its own
+  // clip, leaving a left and right piece. All three share a clipGroup.
+  const splitRange = useCallback(
+    (id: string, cutStart: number, cutEnd: number) => {
+      const t = tracksRef.current.find((x) => x.id === id);
+      if (!t?.buffer) return;
+      const start = t.start ?? 0;
+      const off = t.offset ?? 0;
+      const end = t.trimEnd ?? t.buffer.duration;
+      const aStart = start + off;
+      const aEnd = start + end;
+      if (cutEnd <= cutStart + 0.02) {
+        notify("Selection too small to cut.", "err");
+        return;
+      }
+      if (cutStart <= aStart + 0.02 || cutEnd >= aEnd - 0.02) {
+        notify("Cut range is outside this clip.", "err");
+        return;
+      }
+      const cutBufStart = cutStart - start;
+      const cutBufEnd = cutEnd - start;
+      const bufLeft = trimBuffer(t.buffer, off, cutBufStart);
+      const bufMid = trimBuffer(t.buffer, cutBufStart, cutBufEnd);
+      const bufRight = trimBuffer(t.buffer, cutBufEnd, end);
+      const group = t.clipGroup ?? newId();
+      const color = t.color;
+      const trackLeft: Track = {
+        ...t,
+        id: newId(),
+        name: `${t.name} · L`,
+        buffer: bufLeft,
+        offset: 0,
+        trimEnd: null,
+        start: aStart,
+        clipGroup: group,
+        loop: false,
+        loopStart: undefined,
+        loopEnd: undefined,
+        color,
+      };
+      const trackMid: Track = {
+        ...t,
+        id: newId(),
+        name: `${t.name} · M`,
+        buffer: bufMid,
+        offset: 0,
+        trimEnd: null,
+        start: cutStart,
+        clipGroup: group,
+        loop: false,
+        loopStart: undefined,
+        loopEnd: undefined,
+        color,
+      };
+      const trackRight: Track = {
+        ...t,
+        id: newId(),
+        name: `${t.name} · R`,
+        buffer: bufRight,
+        offset: 0,
+        trimEnd: null,
+        start: cutEnd,
+        clipGroup: group,
+        loop: false,
+        loopStart: undefined,
+        loopEnd: undefined,
+        color,
+      };
+      setTracks((prev) => {
+        const next = prev.filter((x) => x.id !== id);
+        next.push(trackLeft, trackMid, trackRight);
+        tracksRef.current = next;
+        return next;
+      });
+      engineRef.current?.removeTrack(id);
+      [trackLeft, trackMid, trackRight].forEach((tr) => engineRef.current?.createTrackGraph(tr));
+      engineRef.current?.applyMix(tracksRef.current);
+      notify("Cut range into three clips — drag each independently.");
     },
     [notify]
   );
@@ -992,17 +1078,9 @@ export default function Studio() {
       const t = tracksRef.current.find((x) => x.id === id);
       if (!t?.buffer) return;
       const base = t.start ?? 0;
-      // split at selection start, then at selection end (sequential)
-      splitAt(id, base + s);
-      // after first split, the middle piece is the second track; split its end
-      setTimeout(() => {
-        const mid = tracksRef.current.find((x) => x.name === `${t.name} (2)` || x.name === `${t.name} (1)`);
-        // best-effort: split the piece whose start matches base+s
-        const piece = tracksRef.current.find((x) => Math.abs((x.start ?? 0) - (base + s)) < 0.001);
-        if (piece) splitAt(piece.id, base + e);
-      }, 50);
+      splitRange(id, base + s, base + e);
     },
-    [splitAt]
+    [splitRange]
   );
 
   const denoiseTrack = useCallback(
@@ -2051,6 +2129,7 @@ export default function Studio() {
                 onUpdate={updateTrack}
                 onSeek={seek}
                 onSplit={(id, time) => splitAt(id, time)}
+                onSplitRange={(id, s, e) => splitRange(id, s, e)}
                 onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
               />
             )}
