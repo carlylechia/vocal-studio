@@ -143,8 +143,17 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
 export async function projectTrackToTrack(pt: ProjectTrack, ctx: AudioContext, engine: any): Promise<Track> {
   let buffer: AudioBuffer | null = null;
   if (pt.buffer) {
-    const arr = await pt.buffer.arrayBuffer();
-    buffer = await ctx.decodeAudioData(arr);
+    try {
+      if (typeof (pt.buffer as any).arrayBuffer === "function") {
+        const arr = await (pt.buffer as Blob).arrayBuffer();
+        buffer = await ctx.decodeAudioData(arr);
+      }
+    } catch (e) {
+      // Never let one unreadable clip take down the whole project. Keep the
+      // track metadata so the user can re-import or re-record the audio.
+      console.warn("Could not decode audio for track", pt.name, e);
+      buffer = null;
+    }
   }
   const t: Track = {
     id: pt.id,

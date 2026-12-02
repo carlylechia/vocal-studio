@@ -37,7 +37,7 @@ import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSpar
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
-import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project } from "@/lib/storage/projects";
+import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project, type ProjectTrack } from "@/lib/storage/projects";
 import { cloudPush, cloudPull, isCloudConfigured, exportProjectJSON, loadCloudConfig } from "@/lib/storage/cloud";
 import { SettingsModal } from "./SettingsModal";
 
@@ -1863,23 +1863,80 @@ export default function Studio() {
                     return;
                   }
                   try {
-                    const remote = await cloudPull();
-                    if (remote.length > 0) {
-                      const proj = remote[0];
-                      tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
-                      const ctx = engineRef.current!.ctx;
-                      const newTracks: Track[] = [];
-                      for (const pt of proj.tracks) newTracks.push(await projectTrackToTrack(pt, ctx, engineRef.current));
-                      setTracks(newTracks);
-                      tracksRef.current = newTracks;
-                      setMaster(proj.master);
-                      setProjectName(proj.name);
-                      setProjectId(proj.id);
-                      setProjectsOpen(false);
-                      notify("Pulled from cloud");
+                    // 1. Back up the current project before touching anything.
+                    //    Use a fresh id so the auto-save below can never
+                    //    overwrite this snapshot with pulled data.
+                    if (tracks.length > 0) {
+                      const now = Date.now();
+                      const backup: Project = {
+                        id: "backup-" + Math.random().toString(36).slice(2, 10),
+                        name: projectName + " (backup)",
+                        createdAt: now,
+                        updatedAt: now,
+                        master,
+                        tracks: tracks.map(trackToProjectTrack),
+                      };
+                      await saveProject(backup);
                     }
+
+                    const remote = await cloudPull();
+                    if (remote.length === 0) {
+                      notify("No cloud projects found.", "err");
+                      return;
+                    }
+                    const proj = remote[0];
+                    const remoteTracks: ProjectTrack[] = Array.isArray(proj?.tracks) ? proj.tracks : [];
+
+                    // 2. Merge remote metadata with local audio by track id.
+                    //    Legacy cloud rows stored Blobs as `{}`, so keep the
+                    //    audio that still lives on this device.
+                    const localById = new Map(tracks.map((t) => [t.id, t]));
+                    const remoteIds = new Set<string>();
+                    let missingAudio = 0;
+                    const merged: ProjectTrack[] = [];
+                    for (const pt of remoteTracks) {
+                      remoteIds.add(pt.id);
+                      const local = localById.get(pt.id);
+                      let buffer = pt.buffer ?? null;
+                      if (!buffer && local?.buffer) buffer = audioBufferToWav(local.buffer);
+                      if (!buffer) missingAudio++;
+                      merged.push({ ...pt, buffer });
+                    }
+                    // Keep tracks that only exist on this device.
+                    let keptLocal = 0;
+                    for (const t of tracks) {
+                      if (remoteIds.has(t.id)) continue;
+                      merged.push(trackToProjectTrack(t));
+                      keptLocal++;
+                    }
+
+                    // 3. Convert everything (and only then swap state) so a
+                    //    bad row can never wipe the session.
+                    const ctx = engineRef.current!.ctx;
+                    const decodeOnly = { createTrackGraph: () => {} };
+                    const newTracks: Track[] = [];
+                    for (const pt of merged) newTracks.push(await projectTrackToTrack(pt, ctx, decodeOnly));
+
+                    // 4. Swap in the rebuilt session.
+                    stop();
+                    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+                    newTracks.forEach((t) => { if (t.buffer) engineRef.current?.createTrackGraph(t); });
+                    tracksRef.current = newTracks;
+                    setTracks(newTracks);
+                    setMaster(proj.master ?? master);
+                    setProjectName(proj.name || "Untitled Project");
+                    setProjectId(proj.id);
+                    if (typeof window !== "undefined" && proj.id) localStorage.setItem("vocal-studio:lastProject", proj.id);
+                    await refreshProjects();
+                    setProjectsOpen(false);
+
+                    const bits = ["Pulled from cloud"];
+                    if (missingAudio > 0) bits.push(`${missingAudio} track${missingAudio === 1 ? "" : "s"} had no audio in the cloud copy`);
+                    if (keptLocal > 0) bits.push(`${keptLocal} local-only track${keptLocal === 1 ? "" : "s"} kept`);
+                    bits.push("previous project saved as a backup");
+                    notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
                   } catch (e: any) {
-                    notify("Cloud pull failed: " + (e?.message ?? e), "err");
+                    notify("Cloud pull failed: " + (e?.message ?? e) + " — your local project was not changed.", "err");
                   }
                 }}
                 className="btn btn-sm"

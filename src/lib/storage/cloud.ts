@@ -33,14 +33,85 @@ async function headers() {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Cloud-safe audio encoding                                           */
+/*                                                                     */
+/* IndexedDB can store Blobs directly, but JSON (and therefore the     */
+/* Supabase jsonb column) cannot. Older builds pushed `{}` for every   */
+/* buffer, which made cloud pulls fail. We now encode each WAV buffer   */
+/* as base64 and rebuild a Blob on pull.                               */
+/* ------------------------------------------------------------------ */
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as unknown as number[]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export async function serializeProjectForCloud(project: any): Promise<any> {
+  const tracks = await Promise.all(
+    (project?.tracks ?? []).map(async (t: any) => {
+      let buffer = t?.buffer ?? null;
+      if (buffer && typeof buffer.arrayBuffer === "function") {
+        try {
+          const arr = await buffer.arrayBuffer();
+          buffer = { __wavBase64: arrayBufferToBase64(arr), type: buffer.type || "audio/wav" };
+        } catch {
+          buffer = null;
+        }
+      } else if (buffer instanceof ArrayBuffer) {
+        buffer = { __wavBase64: arrayBufferToBase64(buffer), type: "audio/wav" };
+      } else if (!(buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string")) {
+        buffer = null;
+      }
+      return { ...t, buffer };
+    })
+  );
+  return { ...project, tracks };
+}
+
+export async function deserializeProjectFromCloud(data: any): Promise<any> {
+  if (!data || typeof data !== "object") throw new Error("Cloud project data is missing");
+  const tracks = await Promise.all(
+    (data.tracks ?? []).map(async (t: any) => {
+      let buffer = t?.buffer ?? null;
+      if (buffer && typeof buffer === "object" && typeof buffer.__wavBase64 === "string") {
+        const bytes = base64ToBytes(buffer.__wavBase64);
+        buffer = new Blob([bytes], { type: buffer.type || "audio/wav" });
+      } else if (typeof buffer === "string" && buffer.startsWith("data:")) {
+        const res = await fetch(buffer);
+        buffer = await res.blob();
+      } else if (!(buffer instanceof Blob)) {
+        // Older cloud copies stored Blobs as `{}`. Keep the track metadata;
+        // the pull flow will merge in local audio by track id.
+        buffer = null;
+      }
+      return { ...t, buffer };
+    })
+  );
+  return { ...data, tracks };
+}
+
 export async function cloudPush(project: any) {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
   const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}`;
+  const payload = await serializeProjectForCloud(project);
   const res = await fetch(url, {
     method: "POST",
     headers: await headers(),
-    body: JSON.stringify([{ id: project.id, name: project.name, data: project, updated_at: new Date(project.updatedAt).toISOString() }]),
+    body: JSON.stringify([{ id: project.id, name: project.name, data: payload, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]),
   });
   if (!res.ok) throw new Error(await res.text());
   return true;
@@ -53,7 +124,15 @@ export async function cloudPull(): Promise<any[]> {
   const res = await fetch(url, { headers: await headers() });
   if (!res.ok) throw new Error(await res.text());
   const rows = await res.json();
-  return rows.map((r: any) => r.data);
+  const out: any[] = [];
+  for (const r of rows) {
+    try {
+      out.push(await deserializeProjectFromCloud(r.data));
+    } catch {
+      // Skip a malformed row instead of failing the whole pull.
+    }
+  }
+  return out;
 }
 
 export async function cloudTest(): Promise<{ ok: boolean; message: string }> {
