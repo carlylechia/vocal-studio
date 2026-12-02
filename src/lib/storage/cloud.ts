@@ -221,6 +221,21 @@ export function exportProjectJSON(project: any): Blob {
   return new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
 }
 
+/**
+ * Full project backup payload: cloud-safe audio encoding (base64) so the
+ * downloaded file can be re-imported into any teChia Studio instance.
+ */
+export async function exportProjectFileBlob(project: any): Promise<Blob> {
+  let json: any = project;
+  try {
+    json = await serializeProjectForCloud(project);
+  } catch {
+    // fall through with the raw project (metadata-only backups are still useful)
+  }
+  const payload = { app: "teChia-studio", version: 1, exportedAt: new Date().toISOString(), ...json };
+  return new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+}
+
 export async function importProjectJSON(file: File): Promise<any> {
   const text = await file.text();
   return JSON.parse(text);

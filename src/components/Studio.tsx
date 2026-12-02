@@ -33,12 +33,12 @@ import {
   type PlatformId,
 } from "@/lib/audio/mastering";
 import { InstrumentalLab } from "./InstrumentalLab";
-import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim } from "./icons";
+import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim, IconUpload } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project, type ProjectTrack } from "@/lib/storage/projects";
-import { cloudPush, cloudPull, isCloudConfigured, exportProjectJSON, loadCloudConfig } from "@/lib/storage/cloud";
+import { cloudPush, cloudPull, isCloudConfigured, exportProjectFileBlob, loadCloudConfig } from "@/lib/storage/cloud";
 import { SettingsModal } from "./SettingsModal";
 
 const COLORS = ["#7c5cff", "#2dd4bf", "#ff5c7a", "#f59e0b", "#3ddc97", "#60a5fa", "#f472b6", "#a78bfa"];
@@ -133,6 +133,8 @@ export default function Studio() {
   const [busyTrackId, setBusyTrackId] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [cloudSync, setCloudSync] = useState<{ state: "off" | "busy" | "ok" | "err"; last?: string; message?: string }>({ state: "off" });
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
 
   useEffect(() => {
@@ -1293,11 +1295,171 @@ export default function Studio() {
     // Auto-sync to cloud if configured
     try {
       const cc = loadCloudConfig();
-      if (cc.url && cc.key && cc.autoSync) {
-        cloudPush(proj).then(() => notify("Auto-synced to cloud")).catch((e) => notify("Cloud sync failed: " + (e?.message ?? e), "err"));
+      if (cc.url && cc.key) {
+        if (cc.autoSync) {
+          setCloudSync({ state: "busy" });
+          cloudPush(proj)
+            .then(() => setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Auto-synced to cloud" }))
+            .catch((e) => setCloudSync({ state: "err", message: (e?.message ?? e) }));
+        } else {
+          setCloudSync({ state: "off" });
+        }
       }
     } catch {}
   }, [projectId, projectName, master, tracks, projects, refreshProjects]);
+
+  // Keep a ref to the latest save so the unload flush never captures stale state.
+  const saveRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    saveRef.current = saveCurrentProject;
+  });
+
+  // Flush pending local saves when the tab is hidden or closed so a delay
+  // without usage never loses the latest project state.
+  useEffect(() => {
+    const flush = () => {
+      try {
+        saveRef.current();
+      } catch {}
+    };
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("beforeunload", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("beforeunload", flush);
+    };
+  }, []);
+
+  const handleCloudPush = useCallback(async () => {
+    if (!isCloudConfigured()) {
+      setCloudSync({ state: "err", message: "Cloud not configured" });
+      notify("Cloud sync not configured.", "err");
+      return;
+    }
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setCloudSync({ state: "busy" });
+    try {
+      const id = projectId || Math.random().toString(36).slice(2, 10);
+      const now = Date.now();
+      const existing = projects.find((p) => p.id === id);
+      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
+      await cloudPush(proj);
+      setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pushed to cloud" });
+      notify("Pushed to cloud");
+    } catch (e: any) {
+      setCloudSync({ state: "err", message: (e?.message ?? e) });
+      notify("Cloud push failed: " + (e?.message ?? e), "err");
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudBusy, projectId, projectName, master, projects, tracks, notify]);
+
+  const handleCloudPull = useCallback(async () => {
+    if (!isCloudConfigured()) {
+      setCloudSync({ state: "err", message: "Cloud not configured" });
+      notify("Cloud sync not configured.", "err");
+      return;
+    }
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    setCloudSync({ state: "busy" });
+    try {
+      // 1. Back up the current project before touching anything.
+      //    Use a fresh id so the auto-save below can never overwrite this snapshot with pulled data.
+      if (tracks.length > 0) {
+        const now = Date.now();
+        const backup: Project = {
+          id: "backup-" + Math.random().toString(36).slice(2, 10),
+          name: projectName + " (backup)",
+          createdAt: now,
+          updatedAt: now,
+          master,
+          tracks: tracks.map(trackToProjectTrack),
+        };
+        await saveProject(backup);
+      }
+
+      const remote = await cloudPull();
+      if (remote.length === 0) {
+        setCloudSync({ state: "err", message: "No cloud projects found" });
+        notify("No cloud projects found.", "err");
+        return;
+      }
+      const proj = remote[0];
+      const remoteTracks: ProjectTrack[] = Array.isArray(proj?.tracks) ? proj.tracks : [];
+
+      // 2. Merge remote metadata with local audio by track id.
+      //    Legacy cloud rows stored Blobs as `{}`, so keep the
+      //    audio that still lives on this device.
+      const localById = new Map(tracks.map((t) => [t.id, t]));
+      const remoteIds = new Set<string>();
+      let missingAudio = 0;
+      let remoteAudioTracks = 0;
+      let localAudioTracks = 0;
+      const merged: ProjectTrack[] = [];
+      tracks.forEach((t) => { if (t.buffer) localAudioTracks++; });
+      for (const pt of remoteTracks) {
+        remoteIds.add(pt.id);
+        const local = localById.get(pt.id);
+        let buffer = pt.buffer ?? null;
+        if (buffer) remoteAudioTracks++;
+        if (!buffer && local?.buffer) buffer = audioBufferToWav(local.buffer);
+        if (!buffer) missingAudio++;
+        merged.push({ ...pt, buffer });
+      }
+      // Keep tracks that only exist on this device.
+      let keptLocal = 0;
+      for (const t of tracks) {
+        if (remoteIds.has(t.id)) continue;
+        merged.push(trackToProjectTrack(t));
+        keptLocal++;
+      }
+
+      // A legacy row can contain perfectly valid metadata but
+      // no audio at all (`buffer: {}`). Never call that a
+      // successful pull or replace a session with silence.
+      if (remoteTracks.length > 0 && remoteAudioTracks === 0 && localAudioTracks === 0) {
+        throw new Error("This cloud copy contains track metadata but no audio files. Your current project was not changed. Re-import or push from the device that still has the recordings.");
+      }
+
+      // 3. Convert everything (and only then swap state) so a
+      //    bad row can never wipe the session.
+      const ctx = engineRef.current!.ctx;
+      const decodeOnly = { createTrackGraph: () => {} };
+      const newTracks: Track[] = [];
+      for (const pt of merged) newTracks.push(await projectTrackToTrack(pt, ctx, decodeOnly));
+
+      // 4. Swap in the rebuilt session.
+      stop();
+      tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+      newTracks.forEach((t) => { if (t.buffer) engineRef.current?.createTrackGraph(t); });
+      tracksRef.current = newTracks;
+      setTracks(newTracks);
+      setMaster(proj.master ?? master);
+      setProjectName(proj.name || "Untitled Project");
+      setProjectId(proj.id);
+      if (typeof window !== "undefined" && proj.id) localStorage.setItem("vocal-studio:lastProject", proj.id);
+      await refreshProjects();
+      setProjectsOpen(false);
+
+      const bits = ["Pulled from cloud"];
+      if (missingAudio > 0) bits.push(`${missingAudio} track${missingAudio === 1 ? "" : "s"} had no audio there — your local audio was kept`);
+      if (keptLocal > 0) bits.push(`${keptLocal} local-only track${keptLocal === 1 ? "" : "s"} kept`);
+      bits.push("previous project saved as a backup");
+      if (missingAudio > 0) bits.push("press Push to cloud to repair the cloud copy");
+      notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
+      setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pulled from cloud" });
+    } catch (e: any) {
+      setCloudSync({ state: "err", message: (e?.message ?? e) });
+      notify("Cloud pull failed: " + (e?.message ?? e) + " — your local project was not changed.", "err");
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudBusy, master, notify, projectId, projectName, projects, refreshProjects, stop, tracks]);
 
   const loadProjectById = useCallback(async (id: string) => {
     const proj = await loadProject(id);
@@ -1579,6 +1741,41 @@ export default function Studio() {
           </span>
 
           <div className="ml-auto flex items-center gap-1">
+            <div
+              className="flex items-center gap-1.5 pl-2.5 pr-2 py-1 rounded-full bg-white/[0.04] border border-white/10"
+              role="status"
+              aria-live="polite"
+              title={cloudSync.message || (isCloudConfigured() ? "Cloud sync" : "Cloud sync not configured")}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  cloudSync.state === "busy" ? "bg-[#f59e0b] animate-pulse" : cloudSync.state === "ok" ? "bg-[#3ddc97]" : cloudSync.state === "err" ? "bg-[#ff5c7a]" : "bg-[#5f6779]"
+                }`}
+              />
+              <span className="hidden md:inline text-[10px] text-[#8a90a2] truncate max-w-[110px]">
+                Cloud {cloudSync.state === "off" ? "off" : cloudSync.state === "busy" ? "syncing" : cloudSync.state === "ok" ? `synced${cloudSync.last ? ` · ${cloudSync.last}` : ""}` : "error"}
+                {cloudSync.state === "err" && cloudSync.message ? ` · ${cloudSync.message}` : ""}
+              </span>
+              <button
+                onClick={handleCloudPush}
+                disabled={cloudBusy}
+                className="icon-btn !h-7 !w-7 disabled:opacity-40"
+                title="Push project to cloud"
+                aria-label="Push to cloud"
+              >
+                <IconUpload size={13} />
+              </button>
+              <button
+                onClick={handleCloudPull}
+                disabled={cloudBusy}
+                className="icon-btn !h-7 !w-7 disabled:opacity-40"
+                title="Pull project from cloud"
+                aria-label="Pull from cloud"
+              >
+                <IconDownload size={13} />
+              </button>
+            </div>
+
             <div className="hidden sm:flex items-center gap-0.5 mr-1">
               <button
                 onClick={undo}
@@ -1924,143 +2121,31 @@ export default function Studio() {
             <div className="flex gap-1.5 mb-4 flex-wrap">
               <button onClick={newProject} className="btn btn-sm">New</button>
               <button onClick={saveCurrentProject} className="btn btn-sm btn-primary">Save current</button>
-              <button
-                onClick={async () => {
-                  if (!isCloudConfigured()) {
-                    notify("Cloud sync not configured.", "err");
-                    return;
-                  }
-                  try {
-                    const id = projectId || Math.random().toString(36).slice(2, 10);
-                    const now = Date.now();
-                    const existing = projects.find((p) => p.id === id);
-                    const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
-                    await cloudPush(proj);
-                    notify("Pushed to cloud");
-                  } catch (e: any) {
-                    notify("Cloud push failed: " + (e?.message ?? e), "err");
-                  }
-                }}
-                className="btn btn-sm btn-accent"
-              >
-                Push to cloud
+              <button onClick={handleCloudPush} disabled={cloudBusy} className="btn btn-sm btn-accent">
+                {cloudBusy ? "Pushing…" : "Push to cloud"}
+              </button>
+              <button onClick={handleCloudPull} disabled={cloudBusy} className="btn btn-sm">
+                {cloudBusy ? "Pulling…" : "Pull from cloud"}
               </button>
               <button
                 onClick={async () => {
-                  if (!isCloudConfigured()) {
-                    notify("Cloud sync not configured.", "err");
-                    return;
-                  }
                   try {
-                    // 1. Back up the current project before touching anything.
-                    //    Use a fresh id so the auto-save below can never
-                    //    overwrite this snapshot with pulled data.
-                    if (tracks.length > 0) {
-                      const now = Date.now();
-                      const backup: Project = {
-                        id: "backup-" + Math.random().toString(36).slice(2, 10),
-                        name: projectName + " (backup)",
-                        createdAt: now,
-                        updatedAt: now,
-                        master,
-                        tracks: tracks.map(trackToProjectTrack),
-                      };
-                      await saveProject(backup);
-                    }
-
-                    const remote = await cloudPull();
-                    if (remote.length === 0) {
-                      notify("No cloud projects found.", "err");
-                      return;
-                    }
-                    const proj = remote[0];
-                    const remoteTracks: ProjectTrack[] = Array.isArray(proj?.tracks) ? proj.tracks : [];
-
-                    // 2. Merge remote metadata with local audio by track id.
-                    //    Legacy cloud rows stored Blobs as `{}`, so keep the
-                    //    audio that still lives on this device.
-                    const localById = new Map(tracks.map((t) => [t.id, t]));
-                    const remoteIds = new Set<string>();
-                    let missingAudio = 0;
-                    let remoteAudioTracks = 0;
-                    let localAudioTracks = 0;
-                    const merged: ProjectTrack[] = [];
-                    tracks.forEach((t) => { if (t.buffer) localAudioTracks++; });
-                    for (const pt of remoteTracks) {
-                      remoteIds.add(pt.id);
-                      const local = localById.get(pt.id);
-                      let buffer = pt.buffer ?? null;
-                      if (buffer) remoteAudioTracks++;
-                      if (!buffer && local?.buffer) buffer = audioBufferToWav(local.buffer);
-                      if (!buffer) missingAudio++;
-                      merged.push({ ...pt, buffer });
-                    }
-                    // Keep tracks that only exist on this device.
-                    let keptLocal = 0;
-                    for (const t of tracks) {
-                      if (remoteIds.has(t.id)) continue;
-                      merged.push(trackToProjectTrack(t));
-                      keptLocal++;
-                    }
-
-                    // A legacy row can contain perfectly valid metadata but
-                    // no audio at all (`buffer: {}`). Never call that a
-                    // successful pull or replace a session with silence.
-                    if (remoteTracks.length > 0 && remoteAudioTracks === 0 && localAudioTracks === 0) {
-                      throw new Error(
-                        "This cloud copy contains track metadata but no audio files. Your current project was not changed. Re-import or push from the device that still has the recordings."
-                      );
-                    }
-
-                    // 3. Convert everything (and only then swap state) so a
-                    //    bad row can never wipe the session.
-                    const ctx = engineRef.current!.ctx;
-                    const decodeOnly = { createTrackGraph: () => {} };
-                    const newTracks: Track[] = [];
-                    for (const pt of merged) newTracks.push(await projectTrackToTrack(pt, ctx, decodeOnly));
-
-                    // 4. Swap in the rebuilt session.
-                    stop();
-                    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
-                    newTracks.forEach((t) => { if (t.buffer) engineRef.current?.createTrackGraph(t); });
-                    tracksRef.current = newTracks;
-                    setTracks(newTracks);
-                    setMaster(proj.master ?? master);
-                    setProjectName(proj.name || "Untitled Project");
-                    setProjectId(proj.id);
-                    if (typeof window !== "undefined" && proj.id) localStorage.setItem("vocal-studio:lastProject", proj.id);
-                    await refreshProjects();
-                    setProjectsOpen(false);
-
-                    const bits = ["Pulled from cloud"];
-                    if (missingAudio > 0) bits.push(`${missingAudio} track${missingAudio === 1 ? "" : "s"} had no audio there — your local audio was kept`);
-                    if (keptLocal > 0) bits.push(`${keptLocal} local-only track${keptLocal === 1 ? "" : "s"} kept`);
-                    bits.push("previous project saved as a backup");
-                    if (missingAudio > 0) bits.push("press Push to cloud to repair the cloud copy");
-                    notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
+                    const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+                    const blob = await exportProjectFileBlob(proj);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `${projectName || "project"}-backup.json`;
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
                   } catch (e: any) {
-                    notify("Cloud pull failed: " + (e?.message ?? e) + " — your local project was not changed.", "err");
+                    notify("Export failed: " + (e?.message ?? e), "err");
                   }
                 }}
                 className="btn btn-sm"
               >
-                Pull from cloud
-              </button>
-              <button
-                onClick={() => {
-                  const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
-                  const blob = exportProjectJSON(proj);
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = projectName + ".json";
-                  a.click();
-                  a.remove();
-                  setTimeout(() => URL.revokeObjectURL(url), 1000);
-                }}
-                className="btn btn-sm"
-              >
-                Export JSON
+                Export backup
               </button>
             </div>
             <div className="max-h-72 overflow-y-auto scrollbar space-y-1.5">
