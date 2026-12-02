@@ -142,14 +142,18 @@ export async function serializeProjectForCloud(project: any): Promise<any> {
   const tracks = await Promise.all(
     (project?.tracks ?? []).map(async (t: any) => {
       let buffer = t?.buffer ?? null;
-      if (buffer && typeof buffer.arrayBuffer === "function") {
+      if (buffer && typeof buffer.getChannelData === "function") {
+        // AudioBuffer — the in-memory format tracks use in Studio state.
+        const pcm = audioBufferToPcm16Mono(buffer);
+        const bytes = new Uint8Array(pcm.data.buffer);
+        const compressed = await gzipBytes(bytes);
+        buffer = { __pcm16: compressed, sampleRate: pcm.sampleRate, channels: pcm.channels, length: pcm.length, encoding: "gzip-pcm16" };
+      } else if (buffer && typeof buffer.arrayBuffer === "function") {
         const arr = await buffer.arrayBuffer();
         if (arr.byteLength === 0) throw new Error(`Track "${t?.name || t?.id || "unknown"}" has empty audio`);
         // Reconstruct AudioBuffer from raw arrayBuffer if needed (WAV blob already decoded)
         let audioBuf: AudioBuffer | null = null;
         try {
-          // If the stored value is a Blob (IndexedDB), we need the AudioBuffer.
-          // serializeProjectForCloud receives Track.buffer which is AudioBuffer.
           audioBuf = buffer as unknown as AudioBuffer;
         } catch {}
         if (!audioBuf || typeof audioBuf.getChannelData !== "function") {
