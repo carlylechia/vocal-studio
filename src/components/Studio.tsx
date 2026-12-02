@@ -93,7 +93,10 @@ export default function Studio() {
   const [importBusy, setImportBusy] = useState(false);
   const [pendingUploadTrackId, setPendingUploadTrackId] = useState<string | null>(null);
   const [recordWithBacking, setRecordWithBacking] = useState(true);
+  const [metronomeEnabled, setMetronomeEnabled] = useState(false);
   const backingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const metronomeTimerRef = useRef<number | null>(null);
+  const metronomeBeatRef = useRef(0);
   const [detailTrackId, setDetailTrackId] = useState<string | null>(null);
   const [aiEngineerStatus, setAiEngineerStatus] = useState("");
   const [aiEngineerBusy, setAiEngineerBusy] = useState(false);
@@ -144,12 +147,70 @@ export default function Studio() {
     setToast({ msg, kind });
   }, []);
 
+  const stopMetronome = useCallback(() => {
+    if (metronomeTimerRef.current != null) window.clearTimeout(metronomeTimerRef.current);
+    metronomeTimerRef.current = null;
+  }, []);
+
+  const clickMetronome = useCallback((time: number, accent: boolean) => {
+    const ctx = engineRef.current?.ctx;
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = accent ? 1500 : 950;
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.exponentialRampToValueAtTime(accent ? 0.16 : 0.09, time + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
+    osc.connect(gain);
+    // Monitoring only: this node never connects to the master mix graph.
+    gain.connect(ctx.destination);
+    osc.start(time);
+    osc.stop(time + 0.06);
+  }, []);
+
+  const startMetronome = useCallback((projectPosition: number) => {
+    stopMetronome();
+    const ctx = engineRef.current?.ctx;
+    if (!ctx) return;
+    const beatLength = 60 / Math.max(40, Math.min(240, master.tempo ?? 120));
+    let nextBeat = Math.ceil((Math.max(0, projectPosition) - 0.0001) / beatLength) * beatLength;
+    if (nextBeat < projectPosition) nextBeat += beatLength;
+    metronomeBeatRef.current = Math.round(nextBeat / beatLength);
+    const tick = () => {
+      if (!recorderRef.current || recorderRef.current.state === "idle") return;
+      const nowPosition = isPlayingRef.current
+        ? playBaseRef.current + (ctx.currentTime - playStartRef.current)
+        : playheadRef.current;
+      const delay = Math.max(0, (nextBeat - nowPosition) * 1000);
+      metronomeTimerRef.current = window.setTimeout(() => {
+        const beat = metronomeBeatRef.current;
+        clickMetronome(ctx.currentTime + 0.01, beat % 4 === 0);
+        metronomeBeatRef.current = beat + 1;
+        nextBeat += beatLength;
+        tick();
+      }, delay);
+    };
+    tick();
+  }, [clickMetronome, master.tempo, stopMetronome]);
+
+  const toggleMetronome = useCallback(() => {
+    if (metronomeEnabled) stopMetronome();
+    else if (isRecording && !isPaused) startMetronome(playheadRef.current);
+    setMetronomeEnabled((v) => !v);
+  }, [isPaused, isRecording, metronomeEnabled, startMetronome, stopMetronome]);
+
+  useEffect(() => {
+    if (isRecording && metronomeEnabled && !isPaused) startMetronome(playheadRef.current);
+  }, [isPaused, isRecording, metronomeEnabled, startMetronome]);
+
   useEffect(() => {
     const eng = getEngine();
     if (!eng) return;
     engineRef.current = eng;
     recorderRef.current = new MicRecorder(eng.ctx);
     recorderRef.current.onStop = async (blob, _dur) => {
+      stopMetronome();
       const buf = await recorderRef.current!.blobToBuffer(blob, eng.ctx);
       const target = recordingTargetRef.current;
       const punchStart = punchStartRef.current;
@@ -250,7 +311,7 @@ export default function Studio() {
       recordPausedTransportRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [stopMetronome]);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -311,15 +372,17 @@ export default function Studio() {
     setPlayhead(punchStart);
     setIsRecording(true);
     setIsPaused(false);
+    if (metronomeEnabled) startMetronome(punchStart);
     if (!wasPlaying && recordWithBacking) {
       // Start the existing mix at the punch point so the performance is heard
       // in context (no separate playback from zero).
       startFromRef.current(punchStart);
     }
-  }, [recordWithBacking, notify]);
+  }, [metronomeEnabled, recordWithBacking, notify, startMetronome]);
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
+    stopMetronome();
     recPausedAtRef.current = performance.now();
     setIsPaused(true);
     // Pause the transport with the mic so the take and the song stay aligned.
@@ -327,24 +390,26 @@ export default function Studio() {
       recordPausedTransportRef.current = true;
       pauseRef.current();
     }
-  }, []);
+  }, [stopMetronome]);
 
   const resumeRecord = useCallback(() => {
     recorderRef.current?.resumeRec();
     if (recPausedAtRef.current) recPausedTotalRef.current += performance.now() - recPausedAtRef.current;
     recPausedAtRef.current = 0;
     setIsPaused(false);
+    if (metronomeEnabled) startMetronome(playheadRef.current);
     if (recordPausedTransportRef.current) {
       recordPausedTransportRef.current = false;
       startFromRef.current(playheadRef.current);
     }
-  }, []);
+  }, [metronomeEnabled, startMetronome]);
 
   const stopRecord = useCallback(() => {
+    stopMetronome();
     backingSourcesRef.current.forEach((s) => { try { s.stop(); } catch {} });
     backingSourcesRef.current = [];
     recorderRef.current?.stop();
-  }, []);
+  }, [stopMetronome]);
 
   const trackAudibleStart = useCallback((t: Track) => (t.start ?? 0) + (t.offset ?? 0), []);
   const trackAudibleEnd = useCallback((t: Track) => (t.start ?? 0) + (t.trimEnd ?? t.buffer!.duration), []);
@@ -1571,6 +1636,7 @@ export default function Studio() {
         recordTargetName={recordTargetName}
         importBusy={importBusy}
         recordWithBacking={recordWithBacking}
+        metronomeEnabled={metronomeEnabled}
         tempo={tempo}
         loopEnabled={loopEnabled}
         loopStart={loopStart}
@@ -1588,6 +1654,7 @@ export default function Studio() {
         onImport={() => fileInputRef.current?.click()}
         onAddTrack={() => addTrack("vocal")}
         onToggleBacking={() => setRecordWithBacking((v) => !v)}
+        onToggleMetronome={toggleMetronome}
         onSeek={seek}
         onSetTempo={(bpm) => setMaster((m) => ({ ...m, tempo: bpm }))}
         onToggleLoop={() => setMaster((m) => ({ ...m, loopEnabled: !(m.loopEnabled ?? false) }))}

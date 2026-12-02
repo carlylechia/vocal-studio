@@ -30,6 +30,7 @@ export function Transport({
   recordTargetName,
   importBusy,
   recordWithBacking,
+  metronomeEnabled,
   tempo,
   loopEnabled,
   loopStart,
@@ -44,6 +45,7 @@ export function Transport({
   onImport,
   onAddTrack,
   onToggleBacking,
+  onToggleMetronome,
   onSeek,
   onSetTempo,
   onToggleLoop,
@@ -60,6 +62,7 @@ export function Transport({
   recordTargetName?: string | null;
   importBusy: boolean;
   recordWithBacking: boolean;
+  metronomeEnabled: boolean;
   tempo: number;
   loopEnabled: boolean;
   loopStart: number;
@@ -74,6 +77,7 @@ export function Transport({
   onImport: () => void;
   onAddTrack: () => void;
   onToggleBacking: () => void;
+  onToggleMetronome: () => void;
   onSeek: (sec: number) => void;
   onSetTempo: (bpm: number) => void;
   onToggleLoop: () => void;
@@ -166,6 +170,19 @@ export function Transport({
           >
             <IconHeadphones size={12} />
             <span className="hidden lg:inline">Backing</span>
+          </button>
+          <button
+            onClick={onToggleMetronome}
+            className={`h-8 px-2 rounded-lg text-[10px] flex items-center gap-1 border transition ${
+              metronomeEnabled
+                ? "bg-[#f59e0b]/15 border-[#f59e0b]/40 text-[#fbbf24]"
+                : "bg-white/[0.03] border-white/10 text-[#6f778b]"
+            }`}
+            title="Audible recording click; excluded from the recording and mix"
+            aria-label="Toggle recording metronome"
+          >
+            <span>♩</span>
+            <span className="hidden lg:inline">Click</span>
           </button>
         </div>
 
