@@ -105,7 +105,7 @@ export async function deleteProject(id: string) {
   });
 }
 
-export function trackToProjectTrack(t: Track): ProjectTrack {
+export function trackToProjectTrack(t: Track, encodeAudio = true): ProjectTrack {
   return {
     id: t.id,
     name: t.name,
@@ -138,7 +138,7 @@ export function trackToProjectTrack(t: Track): ProjectTrack {
     sidechain: t.sidechain,
     sidechainAmount: t.sidechainAmount,
     sidechainTrigger: t.sidechainTrigger,
-    buffer: t.buffer ? audioBufferToWav(t.buffer) : null,
+    buffer: encodeAudio && t.buffer ? audioBufferToWav(t.buffer) : ((t.buffer ?? null) as unknown as Blob | null),
     clipGroup: t.clipGroup ?? undefined,
   };
 }

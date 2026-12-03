@@ -1,13 +1,35 @@
 "use client";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { Track } from "@/lib/audio/engine";
-import { IconPlay, IconPause, IconScissors, IconMore, IconX } from "./icons";
 
-function fmtMs(s: number) {
-  const ms = Math.round(s * 1000);
-  const sign = ms < 0 ? "-" : "";
-  const a = Math.abs(ms);
-  return `${sign}${Math.floor(a / 1000)}.${String(a % 1000).padStart(3, "0")}s`;
+const ROW_H = 60;
+const RULER_H = 30;
+const LABEL_W = 136;
+const MIN_PX = 0.05; // pixels per second (fit any length)
+const MAX_PX = 400;
+
+type Drag =
+  | { kind: "move"; id: string; startX: number; base: { id: string; start: number }[]; startDisplay: number; len: number; moved: boolean }
+  | { kind: "trim-l"; id: string; startX: number; start: number; baseOffset: number; end: number; moved: boolean }
+  | { kind: "trim-r"; id: string; startX: number; start: number; baseTrimEnd: number; offset: number; duration: number; moved: boolean }
+  | { kind: "slice1"; id: string; startX: number; a: number; b: number; moved: boolean }
+  | { kind: "slice2"; id: string; startX: number; a: number; b: number; moved: boolean; commitNow: boolean };
+
+function clamp(v: number, lo: number, hi: number) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function fmtTime(s: number) {
+  const ms = Math.max(0, Math.round(s * 1000));
+  const m = Math.floor(ms / 60000);
+  const sec = Math.floor((ms % 60000) / 1000);
+  const rem = ms % 1000;
+  return `${m}:${String(sec).padStart(2, "0")}.${String(rem).padStart(3, "0")}`;
+}
+
+function groupKey(t: Track) {
+  return t.clipGroup ?? t.id;
 }
 
 export function Timeline({
@@ -21,6 +43,7 @@ export function Timeline({
   onSplit,
   onSplitRange,
   onMarkersChange,
+  onDelete,
 }: {
   tracks: Track[];
   playhead: number;
@@ -32,471 +55,810 @@ export function Timeline({
   onSplit?: (id: string, time: number) => void;
   onSplitRange?: (id: string, start: number, end: number) => void;
   onMarkersChange: (m: { name: string; time: number }[]) => void;
+  onDelete?: (id: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const rulerRef = useRef<HTMLDivElement>(null);
-  const [px, setPx] = useState(60); // pixels per second
+  const [px, setPx] = useState(60);
+  const [viewW, setViewW] = useState(0);
   const [snap, setSnap] = useState(true);
-  const [sliceMode, setSliceMode] = useState<"off" | "single" | "range">("off");
+  const [tool, setTool] = useState<"select" | "slice1" | "slice2">("select");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [snapLines, setSnapLines] = useState<number[]>([]);
-  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number; time: number } | null>(null);
   const [showHidden, setShowHidden] = useState(false);
-  const [dragRef, setDragRef] = useState<{
-    id: string;
-    mode: "move" | "left" | "right";
-    baseStart: number;
-    baseOffset: number;
-    baseTrimEnd: number;
-    pointerStartX: number;
-  } | null>(null);
+  const [linked, setLinked] = useState<Record<string, boolean>>({});
+  const [snapLines, setSnapLines] = useState<number[]>([]);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [ctx, setCtx] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [sliceAnchor, setSliceAnchor] = useState<{ id: string; a: number } | null>(null);
+  const didFit = useRef(false);
+  const pendingScroll = useRef<number | null>(null);
 
   const hiddenCount = tracks.filter((t) => t.hidden).length;
-  const visibleTracks = showHidden ? tracks : tracks.filter((t) => !t.hidden);
+  const visible = showHidden ? tracks : tracks.filter((t) => !t.hidden);
 
-  // ---- Group tracks into clip rows ---------------------------------------
-  // Tracks sharing a clipGroup (slices of the same source) render in one row.
+  // ---- Clip geometry -----------------------------------------------------
+  const startOf = useCallback((t: Track) => (t.start ?? 0) + (t.offset ?? 0), []);
+  const endOf = useCallback(
+    (t: Track) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0),
+    []
+  );
+  const lenOf = useCallback(
+    (t: Track) => Math.max(0.001, endOf(t) - startOf(t)),
+    [endOf, startOf]
+  );
+
+  // ---- Group clips into rows (slices of one source share a row) ----------
   const groups = new Map<string, Track[]>();
-  for (const t of visibleTracks) {
-    const key = t.clipGroup ?? t.id;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(t);
+  for (const t of visible) {
+    const k = groupKey(t);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(t);
   }
   const groupList = Array.from(groups.entries());
 
-  const maxEnd = Math.max(4, ...visibleTracks.map((t) => (t.start ?? 0) + (t.trimEnd ?? t.buffer?.duration ?? 0)));
+  const maxEnd = Math.max(4, ...visible.map((t) => endOf(t)));
   const beat = 60 / (tempo || 120);
+  const contentW = Math.max(viewW, Math.ceil((maxEnd + 1) * px) + 40);
 
-  // Container width scales with px.
-  const width = 120 + Math.max(720, Math.ceil((maxEnd + 2) * px));
+  const selected = selectedId ? tracks.find((t) => t.id === selectedId) ?? null : null;
+  const selectedGroup = selected ? groups.get(groupKey(selected)) ?? [selected] : [];
+  const selectedLinked = selected ? !!linked[groupKey(selected)] : false;
 
-  // ---- Zoom to fit: measure container once, then set px ---------------
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [measuredPx, setMeasuredPx] = useState<number | null>(null);
+  // ---- Measure the canvas width -----------------------------------------
+  const fitAll = useCallback(
+    (widthOverride?: number) => {
+      const w = widthOverride ?? viewW;
+      if (!w) return;
+      const target = clamp((w - 32) / Math.max(1, maxEnd), MIN_PX, MAX_PX);
+      setPx(target);
+      const el = scrollRef.current;
+      if (el) el.scrollLeft = 0;
+    },
+    [viewW, maxEnd]
+  );
 
   useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el || maxEnd <= 0) return;
-    const avail = Math.max(1, el.clientWidth - 140);
-    const fitPx = Math.max(20, Math.min(200, avail / maxEnd));
-    setMeasuredPx(fitPx);
-  }, [maxEnd]);
-
-  const zoomToFit = () => {
-    const el = containerRef.current;
-    if (!el || maxEnd <= 0) return;
-    const avail = Math.max(1, el.clientWidth - 140);
-    const fitPx = Math.max(20, Math.min(200, avail / maxEnd));
-    setPx(fitPx);
-    setMeasuredPx(fitPx);
-  };
-
-  const zoomToClip = () => {
-    if (!selectedId) return;
     const el = scrollRef.current;
     if (!el) return;
-    const t = tracks.find((x) => x.id === selectedId);
-    if (!t || !t.buffer) return;
-    const aStart = (t.start ?? 0) + (t.offset ?? 0);
-    const aEnd = (t.start ?? 0) + (t.trimEnd ?? t.buffer.duration);
-    const pad = 2;
-    const span = aEnd - aStart + pad * 2;
-    const targetPx = Math.max(20, Math.min(200, (el.clientWidth - 140) / Math.max(0.1, span)));
-    setPx(targetPx);
-    setMeasuredPx(null);
-    const targetLeft = Math.max(0, (aStart - pad) * targetPx - el.clientWidth / 2 + 120);
-    el.scrollLeft = targetLeft;
+    const measure = () => {
+      const w = el.clientWidth;
+      setViewW(w);
+      if (!didFit.current && w > 0 && maxEnd > 0 && visible.length > 0) {
+        didFit.current = true;
+        const target = clamp((w - 32) / Math.max(1, maxEnd), MIN_PX, MAX_PX);
+        setPx(target);
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [maxEnd, visible.length]);
+
+  // Apply a scroll target after a zoom has been committed to the DOM.
+  useLayoutEffect(() => {
+    if (pendingScroll.current == null) return;
+    const el = scrollRef.current;
+    if (el) el.scrollLeft = pendingScroll.current;
+    pendingScroll.current = null;
+  }, [px]);
+
+  const zoomIn = () => setPx((p) => clamp(p * 1.5, MIN_PX, MAX_PX));
+  const zoomOut = () => setPx((p) => clamp(p / 1.5, MIN_PX, MAX_PX));
+
+  const zoomToClip = () => {
+    if (!selected) return;
+    const a = startOf(selected);
+    const b = endOf(selected);
+    const span = Math.max(0.15, b - a);
+    const next = clamp((viewW - 48) / span, MIN_PX, MAX_PX);
+    pendingScroll.current = Math.max(0, a * next - 24);
+    setPx(next);
   };
 
-  const zoomIn = () => setPx((p) => Math.min(200, p + 20));
-  const zoomOut = () => setPx((p) => Math.max(20, p - 20));
+  // Keep the playhead in view while playing.
+  useEffect(() => {
+    if (!isPlaying) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const x = playhead * px;
+    if (x < el.scrollLeft + 24 || x > el.scrollLeft + el.clientWidth - 48) {
+      el.scrollLeft = Math.max(0, x - el.clientWidth * 0.3);
+    }
+  }, [playhead, px, isPlaying]);
 
-  const nudge = (id: string, ms: number) => {
-    const t = tracks.find((x) => x.id === id);
-    if (!t) return;
-    const off = t.offset ?? 0;
-    onUpdate(id, { start: Math.max(0, (t.start ?? 0) + off + ms / 1000) - off });
-  };
-
-  const timeAtClientX = (clientX: number) => {
+  // ---- Time <-> pixels ---------------------------------------------------
+  const timeAt = (clientX: number) => {
     const el = scrollRef.current;
     if (!el) return 0;
     const r = el.getBoundingClientRect();
-    return Math.max(0, (clientX - r.left + el.scrollLeft - 120) / px);
+    return Math.max(0, (clientX - r.left + el.scrollLeft) / px);
   };
 
-  const onPointerDownClip = (e: React.PointerEvent, t: Track) => {
-    e.stopPropagation();
-    if (sliceMode === "single") {
-      onSplit?.(t.id, timeAtClientX(e.clientX));
-      return;
-    }
-    setSelectedId(t.id);
+  const beginCapture = (e: ReactPointerEvent) => {
     try {
-      (e.target as Element).setPointerCapture?.(e.pointerId);
+      scrollRef.current?.setPointerCapture(e.pointerId);
     } catch {}
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const nearLeft = e.clientX - rect.left < 8;
-    const nearRight = rect.right - e.clientX < 8;
-    setDragRef({
-      id: t.id,
-      mode: nearLeft ? "left" : nearRight ? "right" : "move",
-      baseStart: t.start ?? 0,
-      baseOffset: t.offset ?? 0,
-      baseTrimEnd: t.trimEnd ?? t.buffer?.duration ?? 0,
-      pointerStartX: e.clientX,
-    });
   };
 
-  const onPointerMove = useCallback((e: React.PointerEvent) => {
-    const d = dragRef;
-    if (!d) return;
-    const dx = e.clientX - d.pointerStartX;
-    const dt = dx / px;
-    if (d.mode === "left" || d.mode === "right") {
-      const t = tracks.find((x) => x.id === d.id);
-      const dur = t?.buffer?.duration ?? d.baseTrimEnd;
-      if (d.mode === "left") {
-        const next = Math.min(d.baseTrimEnd - 0.05, Math.max(0, d.baseOffset + dt));
-        onUpdate(d.id, { offset: next });
-      } else {
-        const next = Math.min(dur, Math.max(d.baseOffset + 0.05, d.baseTrimEnd + dt));
-        onUpdate(d.id, { trimEnd: next >= dur - 0.001 ? null : next });
+  // ---- Snap helpers ------------------------------------------------------
+  const snapTargets = (exclude: Set<string>) => {
+    const out: number[] = [0, playhead, ...markers.map((m) => m.time)];
+    for (const t of visible) {
+      if (exclude.has(t.id)) continue;
+      out.push(startOf(t), endOf(t));
+    }
+    return out;
+  };
+
+  const applySnapStart = (raw: number, len: number, targets: number[], thr: number) => {
+    let best = raw;
+    let bestDiff = thr;
+    for (const t of targets) {
+      const ds = Math.abs(raw - t);
+      if (ds < bestDiff) {
+        bestDiff = ds;
+        best = t;
       }
+      const de = Math.abs(raw + len - t);
+      if (de < bestDiff) {
+        bestDiff = de;
+        best = t - len;
+      }
+    }
+    if (bestDiff >= thr && snap) {
+      const grid = beat * px >= 6 ? beat : 0.5;
+      best = Math.round(raw / grid) * grid;
+    }
+    return Math.max(0, best);
+  };
+
+  const applySnapPoint = (raw: number, targets: number[], thr: number) => {
+    let best = raw;
+    let bestDiff = thr;
+    for (const t of targets) {
+      const d = Math.abs(raw - t);
+      if (d < bestDiff) {
+        bestDiff = d;
+        best = t;
+      }
+    }
+    if (bestDiff >= thr && snap) {
+      const grid = beat * px >= 6 ? beat : 0.5;
+      best = Math.round(raw / grid) * grid;
+    }
+    return best;
+  };
+
+  // ---- Pointer down on a clip -------------------------------------------
+  const onClipDown = (e: ReactPointerEvent, t: Track) => {
+    e.stopPropagation();
+    e.preventDefault();
+    beginCapture(e);
+    setSelectedId(t.id);
+    setCtx(null);
+    const at = timeAt(e.clientX);
+    const inClip = clamp(at, startOf(t) + 0.001, endOf(t) - 0.001);
+
+    if (tool === "slice1") {
+      setDrag({ kind: "slice1", id: t.id, startX: e.clientX, a: inClip, b: inClip, moved: false });
       return;
     }
-    const raw = d.baseStart + dt;
-    const me = tracks.find((t) => t.id === d.id);
-    const off = me?.offset ?? 0;
-    const myLen = me?.buffer ? Math.max(0.01, (me.trimEnd ?? me.buffer.duration) - off) : 0;
-    let snapped = raw;
-    if (snap) {
-      const targets: number[] = markers.map((m) => m.time);
-      for (const o of visibleTracks) {
-        if (o.id === d.id || !o.buffer) continue;
-        targets.push((o.start ?? 0) + (o.offset ?? 0));
-        targets.push((o.start ?? 0) + (o.trimEnd ?? o.buffer.duration));
-      }
-      const rawPos = raw + off;
-      const rawEnd = rawPos + myLen;
-      let best = 0;
-      let bestDiff = 0.04;
-      for (const target of targets) {
-        const dStart = Math.abs(rawPos - target);
-        if (dStart < bestDiff) { bestDiff = dStart; best = target - off; }
-        const dEnd = Math.abs(rawEnd - target);
-        if (dEnd < bestDiff) { bestDiff = dEnd; best = target - myLen - off; }
-      }
-      if (bestDiff < 0.04) snapped = best;
-      else {
-        const grid = beat > 0 ? beat : 0.01;
-        snapped = Math.round(rawPos / grid) * grid - off;
-      }
+    if (tool === "slice2") {
+      const pending = sliceAnchor && sliceAnchor.id === t.id ? sliceAnchor.a : null;
+      setDrag({
+        kind: "slice2",
+        id: t.id,
+        startX: e.clientX,
+        a: pending ?? inClip,
+        b: inClip,
+        moved: false,
+        commitNow: pending != null,
+      });
+      return;
     }
-    snapped = Math.max(0, Math.round(snapped * 1000) / 1000);
-    const lines: number[] = [];
-    if (me?.buffer) {
-      const myStart = snapped + off;
-      const myEnd = myStart + myLen;
-      for (const o of visibleTracks) {
-        if (o.id === d.id || !o.buffer) continue;
-        const oStart = (o.start ?? 0) + (o.offset ?? 0);
-        const oEnd = (o.start ?? 0) + (o.trimEnd ?? o.buffer.duration);
-        if (Math.abs(myStart - oStart) < 0.05) lines.push(oStart);
-        if (Math.abs(myStart - oEnd) < 0.05) lines.push(oEnd);
-        if (Math.abs(myEnd - oStart) < 0.05) lines.push(oStart);
-        if (Math.abs(myEnd - oEnd) < 0.05) lines.push(oEnd);
-      }
-    }
-    setSnapLines(lines);
-    onUpdate(d.id, { start: snapped });
-  }, [dragRef, px, snap, markers, visibleTracks, beat, onUpdate]);
 
-  const onPointerUp = () => {
-    setDragRef(null);
+    // Move vs trim: the edge grips stop propagation themselves, so anything
+    // reaching here is a body drag.
+    const id = t.id;
+    const k = groupKey(t);
+    const linkedGroup = !!linked[k];
+    const base = (linkedGroup ? groups.get(k) ?? [t] : [t]).map((x) => ({ id: x.id, start: x.start ?? 0 }));
+    setDrag({ kind: "move", id, startX: e.clientX, base, startDisplay: startOf(t), len: lenOf(t), moved: false });
+  };
+
+  const onTrimDown = (e: ReactPointerEvent, t: Track, side: "l" | "r") => {
+    e.stopPropagation();
+    e.preventDefault();
+    beginCapture(e);
+    setSelectedId(t.id);
+    setCtx(null);
+    if (side === "l") {
+      setDrag({
+        kind: "trim-l",
+        id: t.id,
+        startX: e.clientX,
+        start: t.start ?? 0,
+        baseOffset: t.offset ?? 0,
+        end: t.trimEnd ?? t.buffer?.duration ?? 0,
+        moved: false,
+      });
+    } else {
+      setDrag({
+        kind: "trim-r",
+        id: t.id,
+        startX: e.clientX,
+        start: t.start ?? 0,
+        baseTrimEnd: t.trimEnd ?? t.buffer?.duration ?? 0,
+        offset: t.offset ?? 0,
+        duration: t.buffer?.duration ?? 0,
+        moved: false,
+      });
+    }
+  };
+
+  // ---- Pointer move ------------------------------------------------------
+  const onMove = (e: ReactPointerEvent) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    const dt = dx / px;
+    const moved = drag.moved || Math.abs(dx) > 3;
+
+    if (drag.kind === "move") {
+      const t = tracks.find((x) => x.id === drag.id);
+      if (!t) return;
+      const exclude = new Set(drag.base.map((b) => b.id));
+      const targets = snapTargets(exclude);
+      const thr = Math.max(0.01, 8 / px);
+      const raw = drag.startDisplay + dt;
+      const snapped = applySnapStart(raw, drag.len, targets, thr);
+      let delta = snapped - drag.startDisplay;
+      // Never let any clip in the move set cross zero.
+      for (const b of drag.base) {
+        const bs = b.start + (tracks.find((x) => x.id === b.id)?.offset ?? 0);
+        if (bs + delta < 0) delta = -bs;
+      }
+      for (const b of drag.base) onUpdate(b.id, { start: Math.max(0, b.start + delta) });
+      if (snap) {
+        const lines = targets.filter((v) => Math.abs(v - snapped) < 0.002 || Math.abs(v - (snapped + drag.len)) < 0.002);
+        setSnapLines(lines);
+      }
+      setDrag({ ...drag, moved });
+      return;
+    }
+
+    if (drag.kind === "trim-l") {
+      const targets = snapTargets(new Set([drag.id]));
+      const thr = Math.max(0.01, 8 / px);
+      const rawDisplay = drag.start + drag.baseOffset + dt;
+      const snappedDisplay = applySnapPoint(rawDisplay, targets, thr);
+      const nextOffset = clamp(snappedDisplay - drag.start, 0, drag.end - 0.02);
+      onUpdate(drag.id, { offset: nextOffset });
+      setDrag({ ...drag, moved });
+      return;
+    }
+
+    if (drag.kind === "trim-r") {
+      const targets = snapTargets(new Set([drag.id]));
+      const thr = Math.max(0.01, 8 / px);
+      const rawDisplay = drag.start + drag.baseTrimEnd + dt;
+      const snappedDisplay = applySnapPoint(rawDisplay, targets, thr);
+      const nextEnd = clamp(snappedDisplay - drag.start, drag.offset + 0.02, drag.duration);
+      onUpdate(drag.id, { trimEnd: nextEnd >= drag.duration - 0.001 ? null : nextEnd });
+      setDrag({ ...drag, moved });
+      return;
+    }
+
+    // Slice tools: preview the cut position / range.
+    const t = tracks.find((x) => x.id === drag.id);
+    if (!t) return;
+    const at = clamp(timeAt(e.clientX), startOf(t), endOf(t));
+    setDrag({ ...drag, b: at, moved });
+  };
+
+  const finishDrag = () => {
+    if (!drag) return;
+    if (drag.kind === "slice1" && !drag.moved) {
+      const t = tracks.find((x) => x.id === drag.id);
+      if (t && onSplit) {
+        onSplit(drag.id, clamp(drag.a, startOf(t) + 0.02, endOf(t) - 0.02));
+        setSelectedId(null);
+        setTool("select");
+      }
+    } else if (drag.kind === "slice2") {
+      const a = Math.min(drag.a, drag.b);
+      const b = Math.max(drag.a, drag.b);
+      const t = tracks.find((x) => x.id === drag.id);
+      if (t && b - a > 0.05) {
+        onSplitRange?.(drag.id, clamp(a, startOf(t) + 0.02, endOf(t) - 0.02), clamp(b, startOf(t) + 0.02, endOf(t) - 0.02));
+        setSliceAnchor(null);
+        setSelectedId(null);
+        setTool("select");
+      } else if (!drag.moved) {
+        // Tap-tap mode: plant / re-plant one end of the range.
+        setSliceAnchor({ id: drag.id, a: drag.a });
+      }
+    }
+    setDrag(null);
     setSnapLines([]);
   };
 
-  const ticks: number[] = [];
-  for (let s = 0; s <= maxEnd + 1; s += 1) ticks.push(s);
+  // ---- Per-clip gain / mute (respects the group link toggle) ------------
+  const targetsFor = (t: Track) => {
+    if (!linked[groupKey(t)]) return [t];
+    return groups.get(groupKey(t)) ?? [t];
+  };
+  const setGain = (t: Track, v: number) => {
+    for (const x of targetsFor(t)) onUpdate(x.id, { gain: clamp(v, 0, 2) });
+  };
+  const toggleMute = (t: Track) => {
+    for (const x of targetsFor(t)) onUpdate(x.id, { mute: !t.mute });
+  };
 
-  const isMobile = window.innerWidth < 640;
+  const nudge = (t: Track, ms: number) => {
+    for (const x of targetsFor(t)) onUpdate(x.id, { start: Math.max(0, (x.start ?? 0) + ms / 1000) });
+  };
+
+  const deleteClip = (id: string) => {
+    if (onDelete) onDelete(id);
+    else (window as unknown as { __tsDeleteTrack?: (id: string) => void }).__tsDeleteTrack?.(id);
+  };
+
+  // ---- Ruler ticks (adaptive, so long timelines stay cheap) --------------
+  const tickSteps = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+  const tickStep = tickSteps.find((s) => s * px >= 68) ?? 1800;
+  const ticks: number[] = [];
+  for (let s = 0; s <= maxEnd + tickStep; s += tickStep) ticks.push(Math.round(s * 1000) / 1000);
+  const beatLines: number[] = [];
+  if (beat * px >= 7 && maxEnd / beat <= 400) {
+    for (let s = 0; s <= maxEnd + beat; s += beat) beatLines.push(s);
+  }
+
+  const ctxTrack = ctx ? tracks.find((t) => t.id === ctx.id) ?? null : null;
 
   return (
-    <div className="space-y-3" ref={containerRef}>
-      <div>
-        <h2 className="text-base font-semibold tracking-tight">Timeline</h2>
-        <p className="text-[11px] text-[#7f879b]">
-          Clips that came from the same source share a row (clip group). Drag a clip to reposition · drag its edges to trim ·
-          Turn on ✂ Slice to cut at a point (single) or a range · each clip keeps its own volume.
-        </p>
+    <div className="space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight">Timeline</h2>
+          <p className="text-[11px] text-[#7f879b] max-w-xl">
+            Tap a clip to select · drag it to move · drag its edges to trim. Slices stay in the same row and are
+            independent; use <span className="text-[#c8cee0]">Link</span> to move or edit them together.
+          </p>
+        </div>
       </div>
 
-      {/* ---- Controls ----------------------------------------------------- */}
-      <div className={isMobile ? "flex flex-col gap-2 px-3 py-2" : "flex items-center gap-2 px-3 py-2 border-b border-white/5 text-[10px] text-[#7f879b] flex-wrap"}>
-        {/* Zoom */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px]">Zoom</span>
-          <div className="flex items-center gap-1">
-            <button onClick={zoomOut} className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px]">−</button>
-            <input
-              type="range"
-              min={20}
-              max={200}
-              step={5}
-              value={px}
-              onChange={(e) => setPx(parseFloat(e.target.value))}
-              className="w-24 slider-mini"
-            />
-            <button onClick={zoomIn} className="w-6 h-6 rounded bg-white/5 hover:bg-white/10 text-[10px]">+</button>
-            <span className="text-[10px] tabular w-16">{px} px/s</span>
-          </div>
+      {/* ---- Zoom / tools -------------------------------------------------- */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-2.5 py-2 text-[10px] text-[#8a90a2]">
+        <div className="flex items-center gap-1.5">
+          <button onClick={zoomOut} className="h-8 w-8 rounded-lg bg-white/5 hover:bg-white/10 text-sm text-white/80" title="Zoom out">−</button>
+          <input
+            type="range"
+            min={MIN_PX}
+            max={MAX_PX}
+            step={0.05}
+            value={px}
+            onChange={(e) => setPx(parseFloat(e.target.value))}
+            className="w-24 md:w-32 slider-mini"
+            aria-label="Timeline zoom"
+          />
+          <button onClick={zoomIn} className="h-8 w-8 rounded-lg bg-white/5 hover:bg-white/10 text-sm text-white/80" title="Zoom in">+</button>
+        </div>
+        <button onClick={() => fitAll()} className="px-2.5 py-1.5 rounded-lg border bg-white/[0.04] border-white/10 text-white/80 hover:bg-white/10">
+          Fit all
+        </button>
+        <button
+          onClick={zoomToClip}
+          disabled={!selected}
+          className={`px-2.5 py-1.5 rounded-lg border ${selected ? "bg-white/[0.04] border-white/10 text-white/80 hover:bg-white/10" : "border-white/5 text-white/25"}`}
+        >
+          Zoom to clip
+        </button>
+        <span className="tabular w-16">{px < 1 ? px.toFixed(2) : px < 10 ? px.toFixed(1) : Math.round(px)} px/s</span>
+
+        <div className="mx-1 h-5 w-px bg-white/10" />
+
+        <button
+          onClick={() => setSnap((v) => !v)}
+          className={`px-2.5 py-1.5 rounded-lg border transition ${snap ? "bg-[#7c5cff]/20 border-[#7c5cff]/40 text-white" : "bg-white/[0.04] border-white/10"}`}
+        >
+          Snap {snap ? "on" : "off"}
+        </button>
+
+        <div className="flex items-center rounded-lg border border-white/10 overflow-hidden">
           <button
-            onClick={zoomToFit}
-            className="px-2 py-1 rounded text-[10px] border bg-white/[0.04] border-white/10 text-[#8a90a2] hover:text-white"
-            title="Zoom to fit entire timeline"
+            onClick={() => { setTool("select"); setSliceAnchor(null); }}
+            className={`px-2.5 py-1.5 ${tool === "select" ? "bg-white/15 text-white" : "bg-white/[0.03] hover:bg-white/10"}`}
           >
-            Fit all
+            Move
           </button>
-          {selectedId && (
-            <button
-              onClick={zoomToClip}
-              className="px-2 py-1 rounded text-[10px] border bg-white/[0.04] border-white/10 text-[#8a90a2] hover:text-white"
-              title="Zoom to selected clip"
-            >
-              Zoom to clip
-            </button>
-          )}
+          <button
+            onClick={() => { setTool("slice1"); setSliceAnchor(null); }}
+            className={`px-2.5 py-1.5 border-l border-white/10 ${tool === "slice1" ? "bg-[#2dd4bf]/25 text-white" : "bg-white/[0.03] hover:bg-white/10"}`}
+            title="One cut: tap a clip to split it in two"
+          >
+            ✂ Cut 1
+          </button>
+          <button
+            onClick={() => { setTool("slice2"); setSliceAnchor(null); }}
+            className={`px-2.5 py-1.5 border-l border-white/10 ${tool === "slice2" ? "bg-[#2dd4bf]/25 text-white" : "bg-white/[0.03] hover:bg-white/10"}`}
+            title="Two cuts: drag (or tap twice) to cut a range out"
+          >
+            ✂ Cut 2
+          </button>
         </div>
 
-        <div className="flex items-center gap-2 border-l border-white/10 pl-3">
+        {hiddenCount > 0 && (
           <button
-            onClick={() => setSnap((v) => !v)}
-            className={`px-2 py-1 rounded text-[10px] border transition ${snap ? "bg-[#7c5cff]/20 border-[#7c5cff]/40 text-white" : "bg-white/[0.04] border-white/10 text-[#8a90a2]"}`}
-            title="Snap to grid"
+            onClick={() => setShowHidden((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg border ${showHidden ? "bg-white/10 border-white/20 text-white" : "bg-white/[0.04] border-white/10"}`}
           >
-            Snap {snap ? "on" : "off"}
+            {showHidden ? "Hide hidden" : `Show ${hiddenCount} hidden`}
           </button>
-          <button
-            onClick={() => setSliceMode((m) => (m === "off" ? "single" : m === "single" ? "range" : "off"))}
-            className={`px-2 py-1 rounded text-[10px] border transition ${
-              sliceMode !== "off"
-                ? "bg-[#2dd4bf]/20 border-[#2dd4bf]/50 text-white"
-                : "bg-white/[0.04] border-white/10 text-[#8a90a2]"
-            }`}
-            title={sliceMode === "off" ? "Slice tool off" : sliceMode === "single" ? "Slice: single cut (click a clip)" : "Slice: range cut (drag a selection)"}
-          >
-            ✂ {sliceMode === "off" ? "Slice off" : sliceMode === "single" ? "Slice: single" : "Slice: range"}
-          </button>
-          {hiddenCount > 0 && (
-            <button
-              onClick={() => setShowHidden((v) => !v)}
-              className={`px-2 py-1 rounded text-[10px] border transition ${showHidden ? "bg-white/10 border-white/20 text-white" : "bg-white/[0.04] border-white/10 text-[#8a90a2]"}`}
-              title="Hidden tracks stay audible; this only changes what you see"
-            >
-              👁 {showHidden ? "Hide hidden" : `Show ${hiddenCount} hidden`}
-            </button>
-          )}
-        </div>
+        )}
 
-        <span className="ml-auto text-[10px] text-[#8a90a2]">
-          Playhead: <span className="text-[#c8cee0] tabular">{fmtMs(playhead)}</span>
-        </span>
+        <span className="ml-auto tabular text-[#c8cee0]">Playhead {fmtTime(playhead)}</span>
       </div>
 
-      {/* ---- Timeline area ------------------------------------------------ */}
-      <div
-        ref={scrollRef}
-        className="overflow-x-auto scrollbar"
-        style={{ maxHeight: 420 }}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (!selectedId) return;
-          if (e.key === "ArrowLeft") { e.preventDefault(); nudge(selectedId, e.shiftKey ? -100 : -10); }
-          else if (e.key === "ArrowRight") { e.preventDefault(); nudge(selectedId, e.shiftKey ? 100 : 10); }
-        }}
-      >
-        <div ref={rulerRef} style={{ width, position: "relative" }}>
-          {/* ruler */}
-          <div
-            className="sticky top-0 z-20 h-6 bg-[#0a0c11]/95 border-b border-white/5 cursor-crosshair"
-            style={{ width }}
-            onDoubleClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const x = e.clientX - rect.left - 120;
-              const t = Math.max(0, x / px);
-              const name = window.prompt("Marker name:", "Cue");
-              if (name) onMarkersChange([...markers, { name, time: Math.round(t * 100) / 100 }]);
-            }}
-            onClick={(e) => onSeek(timeAtClientX(e.clientX))}
-            title="Click to move the playhead · double-click to add a marker"
+      {tool !== "select" && (
+        <div className="rounded-lg border border-[#2dd4bf]/30 bg-[#2dd4bf]/[0.06] px-3 py-2 text-[11px] text-[#b8f3ec]">
+          {tool === "slice1"
+            ? "Cut 1 — tap any clip to split it into two pieces. The pieces stay in place in the same row."
+            : sliceAnchor
+              ? `Cut 2 — first cut at ${fmtTime(sliceAnchor.a)}. Tap (or drag to) the second cut point.`
+              : "Cut 2 — drag across a clip to remove a range, or tap twice to set the two cut points."}
+        </div>
+      )}
+
+      {/* ---- Selected clip inspector --------------------------------------- */}
+      {selected && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#7c5cff]/30 bg-[#7c5cff]/[0.08] px-2.5 py-2 text-[11px]">
+          <span className="h-2.5 w-2.5 rounded-full" style={{ background: selected.color }} />
+          <span className="font-medium text-white truncate max-w-[9rem]">{selected.name}</span>
+          <span className="tabular text-[#8a90a2]">{fmtTime(startOf(selected))} → {fmtTime(endOf(selected))}</span>
+
+          <div className="mx-1 h-5 w-px bg-white/15" />
+
+          <span className="text-[#8a90a2]">Volume</span>
+          <button
+            onClick={() => setGain(selected, selected.gain - 0.1)}
+            className="h-7 w-7 rounded-md bg-white/10 hover:bg-white/20 text-white"
+            title="Quieter"
           >
-            {/* beat grid */}
-            {Array.from({ length: Math.ceil((maxEnd + 2) / beat) + 1 }).map((_, i) => {
-              const t = i * beat;
+            −
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={2}
+            step={0.01}
+            value={selected.gain}
+            onChange={(e) => setGain(selected, parseFloat(e.target.value))}
+            className="w-24 md:w-32 slider-mini"
+            aria-label="Selected clip volume"
+          />
+          <button
+            onClick={() => setGain(selected, selected.gain + 0.1)}
+            className="h-7 w-7 rounded-md bg-white/10 hover:bg-white/20 text-white"
+            title="Louder"
+          >
+            +
+          </button>
+          <span className="tabular w-12 text-[#fbbf24]">{Math.round(selected.gain * 100)}%</span>
+
+          <button
+            onClick={() => toggleMute(selected)}
+            className={`px-2 py-1 rounded-md border ${selected.mute ? "bg-white/15 border-white/25 text-white" : "bg-white/[0.04] border-white/10"}`}
+          >
+            {selected.mute ? "Unmute" : "Mute"}
+          </button>
+
+          {selectedGroup.length > 1 && (
+            <button
+              onClick={() => setLinked((prev) => ({ ...prev, [groupKey(selected)]: !selectedLinked }))}
+              className={`px-2 py-1 rounded-md border ${selectedLinked ? "bg-[#2dd4bf]/25 border-[#2dd4bf]/50 text-white" : "bg-white/[0.04] border-white/10"}`}
+              title="When linked, moving, volume and mute changes apply to every slice in this row"
+            >
+              {selectedLinked ? "🔗 Linked" : "⛓ Link slices"}
+            </button>
+          )}
+
+          <button
+            onClick={() => { onSplit?.(selected.id, clamp(playhead, startOf(selected) + 0.02, endOf(selected) - 0.02)); setSelectedId(null); }}
+            disabled={!(playhead > startOf(selected) + 0.02 && playhead < endOf(selected) - 0.02)}
+            className={`px-2 py-1 rounded-md border ${playhead > startOf(selected) + 0.02 && playhead < endOf(selected) - 0.02 ? "bg-white/[0.04] border-white/10 hover:bg-white/10" : "border-white/5 text-white/25"}`}
+            title="Cut the selected clip at the playhead"
+          >
+            ✂ Cut at playhead
+          </button>
+
+          <button
+            onClick={() => { deleteClip(selected.id); setSelectedId(null); }}
+            className="ml-auto px-2 py-1 rounded-md border border-red-400/30 bg-red-500/10 text-red-200 hover:bg-red-500/20"
+          >
+            Delete
+          </button>
+        </div>
+      )}
+
+      {/* ---- DAW area: fixed labels + scrollable canvas -------------------- */}
+      <div className="rounded-xl border border-white/10 overflow-hidden bg-[#0a0c11]">
+        <div className="flex">
+          {/* labels */}
+          <div className="shrink-0 border-r border-white/10 bg-[#0a0c11]" style={{ width: LABEL_W }}>
+            <div style={{ height: RULER_H }} className="border-b border-white/5" />
+            {groupList.map(([gid, gTracks]) => {
+              const head = gTracks[0];
+              const isLinked = !!linked[gid];
               return (
-                <div key={`b${i}`} className="absolute top-0 h-full w-px bg-white/[0.06]" style={{ left: 120 + t * px }} />
+                <div key={gid} style={{ height: ROW_H }} className="flex flex-col justify-center gap-1 border-b border-white/5 px-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="h-2 w-2 rounded-full shrink-0" style={{ background: head.color }} />
+                    <span className="text-[11px] font-medium truncate text-[#dfe4f1]" title={head.name}>{head.name}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 pl-3.5">
+                    <span className="text-[9px] text-[#7f879b]">{gTracks.length} clip{gTracks.length === 1 ? "" : "s"}</span>
+                    {gTracks.length > 1 && (
+                      <button
+                        onClick={() => setLinked((prev) => ({ ...prev, [gid]: !prev[gid] }))}
+                        className={`text-[9px] px-1.5 py-0.5 rounded border ${isLinked ? "bg-[#2dd4bf]/20 border-[#2dd4bf]/40 text-[#b8f3ec]" : "border-white/10 text-[#8a90a2] hover:text-white"}`}
+                      >
+                        {isLinked ? "🔗 linked" : "link"}
+                      </button>
+                    )}
+                  </div>
+                </div>
               );
             })}
-            {ticks.map((s) => (
-              <div key={s} className="absolute top-0 h-full" style={{ left: 120 + s * px }}>
-                <div className="absolute top-0 left-0 h-2 w-px bg-white/25" />
-                {s % 5 === 0 && (
-                  <span className="absolute top-2 left-1 text-[9px] text-[#7f879b] tabular whitespace-nowrap">{s}s</span>
-                )}
-              </div>
-            ))}
-            {/* markers */}
-            {markers.map((m, i) => (
-              <div
-                key={i}
-                className="absolute top-0 h-full cursor-pointer group"
-                style={{ left: 120 + m.time * px }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (window.confirm(`Delete marker "${m.name}"?`)) {
-                    onMarkersChange(markers.filter((_, j) => j !== i));
-                  }
-                }}
-                title={`${m.name} — click to delete`}
-              >
-                <div className="w-px h-full bg-[#f59e0b]" />
-                <span className="absolute top-0 left-1 text-[9px] text-[#fbbf24] whitespace-nowrap bg-[#0a0c11]/80 px-1 rounded">
-                  {m.name}
-                </span>
-              </div>
-            ))}
+            {groupList.length === 0 && <div style={{ height: ROW_H }} className="border-b border-white/5" />}
           </div>
 
-          {visibleTracks.length === 0 && (
-            <div className="py-10 text-center text-[#8a90a2] text-sm">
-              {tracks.length === 0 ? "No tracks yet." : "All tracks are hidden — use “Show hidden” above."}
-            </div>
-          )}
+          {/* canvas */}
+          <div
+            ref={scrollRef}
+            className="flex-1 min-w-0 overflow-x-auto scrollbar"
+            style={{ touchAction: "pan-x pan-y" }}
+            onPointerMove={onMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) setSelectedId(null);
+            }}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (!selected) return;
+              if (e.key === "ArrowLeft") { e.preventDefault(); nudge(selected, e.shiftKey ? -100 : -10); }
+              else if (e.key === "ArrowRight") { e.preventDefault(); nudge(selected, e.shiftKey ? 100 : 10); }
+              else if (e.key === "Delete" || e.key === "Backspace") {
+                e.preventDefault();
+                deleteClip(selected.id);
+                setSelectedId(null);
+              }
+            }}
+          >
+            <div style={{ width: contentW, position: "relative" }}>
+              {/* ruler */}
+              <div
+                className="sticky top-0 z-20 border-b border-white/5 bg-[#0a0c11]/95 cursor-crosshair select-none"
+                style={{ height: RULER_H, width: contentW }}
+                onDoubleClick={(e) => {
+                  const t = timeAt(e.clientX);
+                  const name = window.prompt("Marker name:", "Cue");
+                  if (name) onMarkersChange([...markers, { name, time: Math.round(t * 100) / 100 }]);
+                }}
+                onClick={(e) => onSeek(timeAt(e.clientX))}
+                title="Click to move the playhead · double-click to add a marker"
+              >
+                {beatLines.map((t, i) => (
+                  <div key={`b${i}`} className="absolute top-0 bottom-0 w-px bg-white/[0.05]" style={{ left: t * px }} />
+                ))}
+                {ticks.map((t) => (
+                  <div key={`t${t}`} className="absolute top-0 bottom-0" style={{ left: t * px }}>
+                    <div className="absolute top-0 left-0 h-2 w-px bg-white/25" />
+                    <span className="absolute bottom-0.5 left-1 text-[9px] tabular text-[#7f879b] whitespace-nowrap">{fmtTime(t)}</span>
+                  </div>
+                ))}
+                {markers.map((m, i) => (
+                  <div
+                    key={`m${i}`}
+                    className="absolute top-0 bottom-0 cursor-pointer group"
+                    style={{ left: m.time * px }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`Delete marker "${m.name}"?`)) onMarkersChange(markers.filter((_, j) => j !== i));
+                    }}
+                    title={`${m.name} — click to delete`}
+                  >
+                    <div className="h-full w-px bg-[#f59e0b]" />
+                    <span className="absolute top-0.5 left-1 rounded bg-[#0a0c11]/85 px-1 text-[9px] text-[#fbbf24] whitespace-nowrap">{m.name}</span>
+                  </div>
+                ))}
+              </div>
 
-          {/* ---- Clip rows (grouped by clipGroup) ---- */}
-          {groupList.map(([groupId, groupTracks]) => {
-            return (
-              <div key={groupId} className="relative h-12 border-b border-white/5" style={{ width }}>
-                {/* track label column */}
-                <div className="sticky left-0 top-0 h-full w-[120px] bg-[#0a0c11]/80 border-r border-white/5 flex items-center gap-1.5 px-2 z-10">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: groupTracks[0].color }} />
-                  <span className="text-[11px] font-medium truncate flex-1" title={groupTracks[0].name}>
-                    {groupTracks[0].name}
-                    {groupTracks.length > 1 && <span className="ml-1 text-[9px] text-[#7c5cff]">· {groupTracks.length} clips</span>}
-                  </span>
+              {groupList.length === 0 && (
+                <div className="flex items-center justify-center text-sm text-[#8a90a2]" style={{ height: ROW_H }}>
+                  {tracks.length === 0 ? "No tracks yet." : "All tracks are hidden — use “Show hidden” above."}
                 </div>
+              )}
 
-                {groupTracks.map((t) => {
-                  const start = t.start ?? 0;
-                  const off = t.offset ?? 0;
-                  const end = t.trimEnd ?? t.buffer?.duration ?? 0;
-                  const len = Math.max(0.05, end - off);
-                  const left = (start + off) * px;
-                  const w = len * px;
-                  const isSelected = selectedId === t.id;
-                  return (
+              {/* rows */}
+              {groupList.map(([gid, gTracks]) => {
+                const spanStart = Math.min(...gTracks.map(startOf));
+                const spanEnd = Math.max(...gTracks.map(endOf));
+                return (
+                  <div
+                    key={gid}
+                    className="relative border-b border-white/5"
+                    style={{ height: ROW_H, width: contentW }}
+                    onPointerDown={(e) => {
+                      if (e.target === e.currentTarget) {
+                        setSelectedId(null);
+                        onSeek(timeAt(e.clientX));
+                      }
+                    }}
+                  >
+                    {/* faint group span */}
                     <div
-                      key={t.id}
-                      className="relative"
-                      style={{ width }}
-                      onPointerDown={(e) => {
-                        if (e.target === e.currentTarget) onSeek(timeAtClientX(e.clientX));
-                      }}
-                    >
-                      {t.buffer && (
+                      className="absolute rounded bg-white/[0.02]"
+                      style={{ left: spanStart * px, width: Math.max(1, (spanEnd - spanStart) * px), top: 4, bottom: 4 }}
+                    />
+                    {gTracks.map((t) => {
+                      const a = startOf(t);
+                      const b = endOf(t);
+                      const left = a * px;
+                      const w = Math.max(6, (b - a) * px);
+                      const isSel = t.id === selectedId;
+                      return (
                         <div
-                          onClick={(e) => { e.stopPropagation(); setSelectedId(t.id); }}
-                          onPointerDown={(e) => onPointerDownClip(e, t)}
+                          key={t.id}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Clip ${t.name}`}
+                          className={`absolute rounded-lg border select-none overflow-hidden ${
+                            isSel ? "border-[#7c5cff] shadow-[0_0_0_1px_#7c5cff,0_8px_24px_rgba(124,92,255,0.25)]" : "border-white/15"
+                          }`}
+                          style={{
+                            left,
+                            width: w,
+                            top: 8,
+                            height: ROW_H - 16,
+                            background: `linear-gradient(180deg, ${t.color}dd, ${t.color}88)`,
+                            opacity: t.mute ? 0.4 : 1,
+                            touchAction: "none",
+                            cursor: tool === "select" ? "grab" : "crosshair",
+                          }}
+                          onPointerDown={(e) => onClipDown(e, t)}
+                          onDoubleClick={() => setSelectedId(t.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedId(t.id);
+                            }
+                          }}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            setCtxMenu({ id: t.id, x: e.clientX, y: e.clientY, time: timeAtClientX(e.clientX) });
+                            setSelectedId(t.id);
+                            setCtx({ id: t.id, x: e.clientX, y: e.clientY });
                           }}
-                          className={`group absolute top-1.5 h-9 rounded-md cursor-grab active:cursor-grabbing select-none border ${
-                            isSelected ? "border-[#7c5cff] shadow-lg" : "border-white/15"
-                          } bg-white/5`}
-                          style={{
-                            left: 120 + left,
-                            width: Math.max(6, w),
-                            background: `linear-gradient(180deg, ${t.color}cc, ${t.color}77)`,
-                            opacity: t.mute ? 0.4 : 1,
-                          }}
-                          title={
-                            sliceMode !== "off" ? "Click to slice" : "Drag to reposition · drag edges to trim · right-click for volume & more"
-                          }
+                          title={tool === "select" ? "Drag to move · drag edges to trim · right-click for more" : "Tap to cut"}
                         >
-                          {/* trim grips */}
-                          <div className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/30 rounded-l" title="Trim start" />
-                          <div className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 group-hover:bg-white/30 rounded-r" title="Trim end" />
-                          <div className="px-2 text-[10px] font-semibold text-white/95 truncate leading-9">
-                            {t.name}
-                            {t.gain !== 1 && <span className="ml-1 text-[#fbbf24]">{t.gain > 1 ? "+" : "−"}{Math.abs(Math.round((t.gain - 1) * 100))}%</span>}
+                          <div className="flex h-full items-center gap-1 px-2 pointer-events-none">
+                            <span className="truncate text-[10px] font-semibold text-white/95">{t.name}</span>
+                            {t.gain !== 1 && (
+                              <span className="shrink-0 rounded bg-black/25 px-1 text-[9px] text-[#fde68a]">
+                                {t.gain > 1 ? "+" : "−"}{Math.abs(Math.round((t.gain - 1) * 100))}%
+                              </span>
+                            )}
                           </div>
-                          {t.gain !== 1 && (
-                            <div className="absolute top-0 right-0 w-4 h-4 rounded-tr-md bg-[#fbbf24]/20 text-[#fbbf24] text-[8px] flex items-center justify-center">
-                              {t.gain > 1 ? "+" : "−"}
-                            </div>
+
+                          {/* trim grips */}
+                          {tool === "select" && (
+                            <>
+                              <div
+                                className="absolute left-0 top-0 bottom-0 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
+                                style={{ touchAction: "none" }}
+                                onPointerDown={(e) => onTrimDown(e, t, "l")}
+                                title="Trim start"
+                              />
+                              <div
+                                className="absolute right-0 top-0 bottom-0 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
+                                style={{ touchAction: "none" }}
+                                onPointerDown={(e) => onTrimDown(e, t, "r")}
+                                title="Trim end"
+                              />
+                            </>
                           )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })}
+
+                    {/* slice range preview / anchor */}
+                    {(() => {
+                      const id = drag?.kind === "slice2" ? drag.id : sliceAnchor?.id;
+                      if (!id) return null;
+                      if (!gTracks.some((t) => t.id === id)) return null;
+                      const a = drag?.kind === "slice2" ? Math.min(drag.a, drag.b) : sliceAnchor!.a;
+                      const b = drag?.kind === "slice2" ? Math.max(drag.a, drag.b) : sliceAnchor!.a;
+                      return (
+                        <>
+                          <div className="absolute top-0 bottom-0 w-px bg-[#2dd4bf] z-20 pointer-events-none" style={{ left: a * px }} />
+                          {b > a && (
+                            <div
+                              className="absolute top-1 bottom-1 z-10 rounded bg-[#2dd4bf]/20 border border-[#2dd4bf]/60 pointer-events-none"
+                              style={{ left: a * px, width: (b - a) * px }}
+                            />
+                          )}
+                          <div className="absolute top-0 bottom-0 w-px bg-[#2dd4bf] z-20 pointer-events-none" style={{ left: b * px }} />
+                        </>
+                      );
+                    })()}
+
+                    {/* slice1 cursor */}
+                    {drag?.kind === "slice1" && gTracks.some((t) => t.id === drag.id) && (
+                      <div className="absolute top-0 bottom-0 z-20 w-px bg-[#2dd4bf] pointer-events-none" style={{ left: drag.b * px }} />
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* snap guides */}
+              {snapLines.map((t, i) => (
+                <div key={`s${i}`} className="absolute top-0 bottom-0 z-20 w-px bg-[#2dd4bf]/80 pointer-events-none" style={{ left: t * px }} />
+              ))}
+
+              {/* playhead */}
+              <div className="absolute top-0 bottom-0 z-30 w-px bg-white/90 pointer-events-none" style={{ left: playhead * px }}>
+                <div className="absolute -left-1.5 top-0 h-3 w-3 rounded-full bg-white shadow" />
               </div>
-            );
-          })}
-
-          {/* snap lines */}
-          {snapLines.map((t, i) => (
-            <div key={`snap${i}`} className="absolute top-6 bottom-0 w-px bg-[#2dd4bf] z-20 pointer-events-none" style={{ left: 120 + t * px }} />
-          ))}
-
-          {/* context menu */}
-          {ctxMenu && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setCtxMenu(null)} />
-              <div className="fixed z-50 menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
-                <button className="menu-item" onClick={() => { const t = tracks.find((x) => x.id === ctxMenu.id); if (t) onUpdate(ctxMenu.id, { start: 0 }); setCtxMenu(null); }}>
-                  Reset position
-                </button>
-                {sliceMode !== "off" && onSplit && (
-                  <button className="menu-item" onClick={() => { onSplit(ctxMenu.id, ctxMenu.time); setCtxMenu(null); }}>
-                    ✂ Split here (single cut)
-                  </button>
-                )}
-                <div className="menu-sep" />
-                <label className="menu-item flex items-center gap-2 text-xs p-2">
-                  <span>Volume</span>
-                  <input type="range" min={0} max={2} step={0.05} defaultValue={tracks.find((x) => x.id === ctxMenu.id)?.gain ?? 1} onChange={(e) => { const v = parseFloat(e.target.value); const t = tracks.find((x) => x.id === ctxMenu.id); if (t) onUpdate(t.id, { gain: v }); }} className="w-24 slider-mini" />
-                </label>
-                <button className="menu-item" onClick={() => { const t = tracks.find((x) => x.id === ctxMenu.id); if (t) onUpdate(ctxMenu.id, { mute: !t.mute }); setCtxMenu(null); }}>
-                  {tracks.find((x) => x.id === ctxMenu.id)?.mute ? "Unmute" : "Mute"} clip
-                </button>
-                <div className="menu-sep" />
-                <button className="menu-item" onClick={() => { const t = tracks.find((x) => x.id === ctxMenu.id); if (t) onUpdate(ctxMenu.id, { hidden: !t.hidden }); setCtxMenu(null); }}>
-                  {tracks.find((x) => x.id === ctxMenu.id)?.hidden ? "Show" : "Hide"} clip
-                </button>
-                <div className="menu-sep" />
-                <button className="menu-item danger" onClick={() => { const id = ctxMenu.id; setCtxMenu(null); (window as any).__tsDeleteTrack?.(id); }}>
-                  Delete clip
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* playhead */}
-          <div className="absolute top-0 bottom-0 w-px bg-white/90 z-30 pointer-events-none" style={{ left: 120 + playhead * px }}>
-            <div className="absolute -top-1 -left-1.5 w-3 h-3 rounded-full bg-white" />
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="text-[10px] text-[#6f778b] leading-relaxed">
-        Clip groups: slices of the same source share one row. Drag a clip to reposition · drag its edges to trim · right-click for volume, mute, hide, delete. Turn on ✂ Slice to cut clips at a point (single) or a range. Nudge: arrow keys (±10 ms, shift ±100 ms).
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-[#6f778b]">
+        <span>Tap a clip to select and show its volume controls.</span>
+        <span>Cut 1 = one cut (two pieces). Cut 2 = two cuts (range).</span>
+        <span>Slices keep their own volume and position; toggle Link to edit them together.</span>
+        <span>Arrow keys nudge ±10 ms (Shift ±100 ms).</span>
       </div>
+
+      {/* ---- context menu ------------------------------------------------- */}
+      {ctx && ctxTrack && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setCtx(null)} />
+          <div className="fixed z-50 menu max-w-[240px]" style={{ left: Math.min(ctx.x, (typeof window !== "undefined" ? window.innerWidth : 800) - 250), top: Math.min(ctx.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 260) }}>
+            <div className="px-2 py-1.5 text-[10px] uppercase tracking-wide text-[#7f879b] truncate">{ctxTrack.name}</div>
+            <label className="menu-item flex items-center gap-2 text-xs px-2 py-2">
+              <span className="text-[#8a90a2]">Vol</span>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.01}
+                defaultValue={ctxTrack.gain}
+                onChange={(e) => setGain(ctxTrack, parseFloat(e.target.value))}
+                className="w-28 slider-mini"
+              />
+            </label>
+            <button className="menu-item" onClick={() => { toggleMute(ctxTrack); setCtx(null); }}>
+              {ctxTrack.mute ? "Unmute clip" : "Mute clip"}
+            </button>
+            <button className="menu-item" onClick={() => { onUpdate(ctxTrack.id, { hidden: !ctxTrack.hidden }); setCtx(null); }}>
+              {ctxTrack.hidden ? "Show clip" : "Hide clip"}
+            </button>
+            <div className="menu-sep" />
+            <button className="menu-item" onClick={() => { onSplit?.(ctxTrack.id, clamp(playhead, startOf(ctxTrack) + 0.02, endOf(ctxTrack) - 0.02)); setCtx(null); }}>
+              ✂ Cut at playhead
+            </button>
+            <button className="menu-item" onClick={() => { onUpdate(ctxTrack.id, { start: 0 }); setCtx(null); }}>
+              Move to start
+            </button>
+            <div className="menu-sep" />
+            <button className="menu-item danger" onClick={() => { const id = ctxTrack.id; setCtx(null); deleteClip(id); }}>
+              Delete clip
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

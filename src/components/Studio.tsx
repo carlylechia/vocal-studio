@@ -134,6 +134,12 @@ export default function Studio() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [cloudSync, setCloudSync] = useState<{ state: "off" | "busy" | "ok" | "err"; last?: string; message?: string }>({ state: "off" });
+  // Read cloud config after mount only: reading localStorage during render
+  // makes the server and client markup disagree and triggers hydration errors.
+  const [cloudConfigured, setCloudConfigured] = useState(false);
+  useEffect(() => {
+    setCloudConfigured(isCloudConfigured());
+  }, []);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
 
@@ -965,8 +971,10 @@ export default function Studio() {
         color: t.color,
       };
       setTracks((prev) => {
-        const next = prev.filter((x) => x.id !== id);
-        next.push(trackA, trackB);
+        const idx = prev.findIndex((x) => x.id === id);
+        const next = [...prev];
+        if (idx >= 0) next.splice(idx, 1, trackA, trackB);
+        else next.push(trackA, trackB);
         tracksRef.current = next;
         return next;
       });
@@ -1048,8 +1056,10 @@ export default function Studio() {
         color,
       };
       setTracks((prev) => {
-        const next = prev.filter((x) => x.id !== id);
-        next.push(trackLeft, trackMid, trackRight);
+        const idx = prev.findIndex((x) => x.id === id);
+        const next = [...prev];
+        if (idx >= 0) next.splice(idx, 1, trackLeft, trackMid, trackRight);
+        else next.push(trackLeft, trackMid, trackRight);
         tracksRef.current = next;
         return next;
       });
@@ -1433,7 +1443,7 @@ export default function Studio() {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       master,
-      tracks: tracks.map(trackToProjectTrack),
+      tracks: tracks.map((t) => trackToProjectTrack(t)),
     };
     setSaveState("saving");
     await saveProject(proj);
@@ -1496,10 +1506,24 @@ export default function Studio() {
       const id = projectId || Math.random().toString(36).slice(2, 10);
       const now = Date.now();
       const existing = projects.find((p) => p.id === id);
-      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: tracks.map(trackToProjectTrack) };
-      await cloudPush(proj);
-      setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pushed to cloud" });
-      notify("Pushed to cloud");
+      // Send the in-memory AudioBuffers straight to the cloud serializer.
+      // Encoding to WAV here would force a decode round-trip and can fail for
+      // legacy/corrupt buffers; serializeProjectForCloud already handles
+      // AudioBuffer, Blob and legacy payloads.
+      const cloudTracks = tracks.map((t) => ({
+        ...trackToProjectTrack(t, /* encodeAudio */ false),
+        buffer: (t.buffer ?? null) as any,
+      }));
+      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: cloudTracks };
+      const warnings = await cloudPush(proj);
+      if (warnings.length) {
+        const who = warnings.join(", ");
+        setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: `${warnings.length} track${warnings.length === 1 ? "" : "s"} had no readable audio` });
+        notify(`Pushed, but no readable audio for: ${who}. Re-import or re-record those tracks.`, "err");
+      } else {
+        setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pushed to cloud" });
+        notify("Pushed to cloud");
+      }
     } catch (e: any) {
       setCloudSync({ state: "err", message: (e?.message ?? e) });
       notify("Cloud push failed: " + (e?.message ?? e), "err");
@@ -1528,7 +1552,7 @@ export default function Studio() {
           createdAt: now,
           updatedAt: now,
           master,
-          tracks: tracks.map(trackToProjectTrack),
+          tracks: tracks.map((t) => trackToProjectTrack(t)),
         };
         await saveProject(backup);
       }
@@ -1691,7 +1715,7 @@ export default function Studio() {
       const id = projectId || Math.random().toString(36).slice(2, 10);
       if (!projectId) setProjectId(id);
       const existing = projects.find((p) => p.id === id);
-      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map((t) => trackToProjectTrack(t)) };
       setSaveState("saving");
       await saveProject(proj);
       setSaveState("saved");
@@ -1895,7 +1919,7 @@ export default function Studio() {
               className="flex items-center gap-1.5 pl-2.5 pr-2 py-1 rounded-full bg-white/[0.04] border border-white/10"
               role="status"
               aria-live="polite"
-              title={cloudSync.message || (isCloudConfigured() ? "Cloud sync" : "Cloud sync not configured")}
+              title={cloudSync.message || (cloudConfigured ? "Cloud sync" : "Cloud sync not configured")}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -2130,6 +2154,7 @@ export default function Studio() {
                 onSeek={seek}
                 onSplit={(id, time) => splitAt(id, time)}
                 onSplitRange={(id, s, e) => splitRange(id, s, e)}
+                onDelete={removeTrack}
                 onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
               />
             )}
@@ -2281,7 +2306,7 @@ export default function Studio() {
               <button
                 onClick={async () => {
                   try {
-                    const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map(trackToProjectTrack) };
+                    const proj: Project = { id: projectId || "export", name: projectName, createdAt: Date.now(), updatedAt: Date.now(), master, tracks: tracks.map((t) => trackToProjectTrack(t)) };
                     const blob = await exportProjectFileBlob(proj);
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
@@ -2380,7 +2405,7 @@ export default function Studio() {
         </div>
       )}
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen} onClose={() => { setSettingsOpen(false); setCloudConfigured(isCloudConfigured()); }} />
     </div>
   );
 }
