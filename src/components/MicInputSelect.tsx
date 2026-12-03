@@ -138,7 +138,7 @@ export function MicInputSelect({
               <div>
                 <h2 id="mic-input-title" className="text-base font-semibold">Microphone input</h2>
                 <p className="text-[10px] text-[#7f879b] mt-0.5">
-                  Choose the mic used for the next take. Recording stops if you unplug it.
+                  Choose the mic used for the next take. If it disconnects, the next take falls back to the system default.
                 </p>
               </div>
               <button className="icon-btn shrink-0" onClick={() => setOpen(false)} aria-label="Close">
