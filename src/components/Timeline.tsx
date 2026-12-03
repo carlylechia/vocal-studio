@@ -360,7 +360,7 @@ export function Timeline({
     if (drag.kind === "slice1" && !drag.moved) {
       const t = tracks.find((x) => x.id === drag.id);
       if (t && onSplit) {
-        onSplit(drag.id, clamp(drag.a, startOf(t) + 0.02, endOf(t) - 0.02));
+        onSplit(drag.id, clamp(drag.a, startOf(t) + 0.05, endOf(t) - 0.05));
         setSelectedId(null);
         setTool("select");
       }
@@ -369,7 +369,7 @@ export function Timeline({
       const b = Math.max(drag.a, drag.b);
       const t = tracks.find((x) => x.id === drag.id);
       if (t && b - a > 0.05) {
-        onSplitRange?.(drag.id, clamp(a, startOf(t) + 0.02, endOf(t) - 0.02), clamp(b, startOf(t) + 0.02, endOf(t) - 0.02));
+        onSplitRange?.(drag.id, clamp(a, startOf(t) + 0.05, endOf(t) - 0.05), clamp(b, startOf(t) + 0.05, endOf(t) - 0.05));
         setSliceAnchor(null);
         setSelectedId(null);
         setTool("select");
@@ -563,9 +563,9 @@ export function Timeline({
           )}
 
           <button
-            onClick={() => { onSplit?.(selected.id, clamp(playhead, startOf(selected) + 0.02, endOf(selected) - 0.02)); setSelectedId(null); }}
-            disabled={!(playhead > startOf(selected) + 0.02 && playhead < endOf(selected) - 0.02)}
-            className={`px-2 py-1 rounded-md border ${playhead > startOf(selected) + 0.02 && playhead < endOf(selected) - 0.02 ? "bg-white/[0.04] border-white/10 hover:bg-white/10" : "border-white/5 text-white/25"}`}
+            onClick={() => { onSplit?.(selected.id, clamp(playhead, startOf(selected) + 0.05, endOf(selected) - 0.05)); setSelectedId(null); }}
+            disabled={!(playhead > startOf(selected) + 0.05 && playhead < endOf(selected) - 0.05)}
+            className={`px-2 py-1 rounded-md border ${playhead > startOf(selected) + 0.05 && playhead < endOf(selected) - 0.05 ? "bg-white/[0.04] border-white/10 hover:bg-white/10" : "border-white/5 text-white/25"}`}
             title="Cut the selected clip at the playhead"
           >
             ✂ Cut at playhead
@@ -846,7 +846,7 @@ export function Timeline({
               {ctxTrack.hidden ? "Show clip" : "Hide clip"}
             </button>
             <div className="menu-sep" />
-            <button className="menu-item" onClick={() => { onSplit?.(ctxTrack.id, clamp(playhead, startOf(ctxTrack) + 0.02, endOf(ctxTrack) - 0.02)); setCtx(null); }}>
+            <button className="menu-item" onClick={() => { onSplit?.(ctxTrack.id, clamp(playhead, startOf(ctxTrack) + 0.05, endOf(ctxTrack) - 0.05)); setCtx(null); }}>
               ✂ Cut at playhead
             </button>
             <button className="menu-item" onClick={() => { onUpdate(ctxTrack.id, { start: 0 }); setCtx(null); }}>
