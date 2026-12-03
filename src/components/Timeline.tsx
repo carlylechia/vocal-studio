@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { Track } from "@/lib/audio/engine";
+import { TimelineWaveform } from "./TimelineWaveform";
 
 const ROW_H = 60;
 const RULER_H = 30;
@@ -741,10 +742,19 @@ export function Timeline({
                           }}
                           title={tool === "select" ? "Drag to move · drag edges to trim · right-click for more" : "Tap to cut"}
                         >
-                          <div className="flex h-full items-center gap-1 px-2 pointer-events-none">
-                            <span className="truncate text-[10px] font-semibold text-white/95">{t.name}</span>
+                          {/* Actual audio waveform for the audible slice of this clip */}
+                          <TimelineWaveform
+                            buffer={t.buffer}
+                            start={t.offset ?? 0}
+                            end={t.trimEnd ?? t.buffer?.duration ?? 0}
+                            width={w}
+                            height={ROW_H - 16}
+                          />
+
+                          <div className="relative z-10 flex h-full items-center gap-1 px-2 pointer-events-none">
+                            <span className="truncate text-[10px] font-semibold text-white/95" style={{ textShadow: "0 1px 3px rgba(0,0,0,0.75)" }}>{t.name}</span>
                             {t.gain !== 1 && (
-                              <span className="shrink-0 rounded bg-black/25 px-1 text-[9px] text-[#fde68a]">
+                              <span className="shrink-0 rounded bg-black/35 px-1 text-[9px] text-[#fde68a]">
                                 {t.gain > 1 ? "+" : "−"}{Math.abs(Math.round((t.gain - 1) * 100))}%
                               </span>
                             )}
@@ -754,13 +764,13 @@ export function Timeline({
                           {tool === "select" && (
                             <>
                               <div
-                                className="absolute left-0 top-0 bottom-0 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
+                                className="absolute left-0 top-0 bottom-0 z-20 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
                                 style={{ touchAction: "none" }}
                                 onPointerDown={(e) => onTrimDown(e, t, "l")}
                                 title="Trim start"
                               />
                               <div
-                                className="absolute right-0 top-0 bottom-0 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
+                                className="absolute right-0 top-0 bottom-0 z-20 w-3 cursor-ew-resize bg-white/0 hover:bg-white/30 active:bg-white/40"
                                 style={{ touchAction: "none" }}
                                 onPointerDown={(e) => onTrimDown(e, t, "r")}
                                 title="Trim end"
