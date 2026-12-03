@@ -18,16 +18,21 @@ export class MicRecorder {
     this.analyser.fftSize = 2048;
   }
 
-  async start() {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-        sampleRate: 48000,
-      },
-    });
+  /**
+   * Opens the microphone. Pass a `deviceId` to record from a specific input
+   * (for example the "iPhone Microphone" exposed by macOS Continuity Camera);
+   * omit it to use the system default.
+   */
+  async start(deviceId?: string | null) {
+    const audio: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+      sampleRate: 48000,
+    };
+    if (deviceId) audio.deviceId = { exact: deviceId };
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio });
     this.source = this.audioCtx.createMediaStreamSource(this.stream);
     this.source.connect(this.analyser);
     this.chunks = [];

@@ -1,12 +1,11 @@
 "use client";
 import { useRef } from "react";
 import { MasterMeter } from "./LevelMeter";
+import { MicInputSelect } from "./MicInputSelect";
 import {
   IconPlay,
   IconPause,
   IconStop,
-  IconRecord,
-  IconMic,
   IconUpload,
   IconPlus,
   IconHeadphones,
@@ -28,6 +27,7 @@ export function Transport({
   duration,
   inputLevel,
   recordTargetName,
+  selectedInputId,
   importBusy,
   recordWithBacking,
   metronomeEnabled,
@@ -54,6 +54,7 @@ export function Transport({
   onSetLoopStart,
   onSetLoopEnd,
   onAddMarker,
+  onSelectInput,
 }: {
   isPlaying: boolean;
   isRecording: boolean;
@@ -62,6 +63,7 @@ export function Transport({
   duration: number;
   inputLevel: number;
   recordTargetName?: string | null;
+  selectedInputId: string | null;
   importBusy: boolean;
   recordWithBacking: boolean;
   metronomeEnabled: boolean;
@@ -88,6 +90,7 @@ export function Transport({
   onSetLoopStart: (s: number) => void;
   onSetLoopEnd: (s: number | null) => void;
   onAddMarker: () => void;
+  onSelectInput: (id: string | null) => void;
 }) {
   const scrubRef = useRef<HTMLDivElement>(null);
   const pct = duration > 0 ? Math.min(100, (playhead / duration) * 100) : 0;
@@ -162,6 +165,8 @@ export function Transport({
               </span>
             </div>
           )}
+
+          <MicInputSelect value={selectedInputId} onChange={onSelectInput} disabled={isRecording} />
 
           <button
             onClick={onToggleBacking}

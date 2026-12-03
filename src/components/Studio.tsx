@@ -71,6 +71,8 @@ async function fileToAudioBuffer(
   }
 }
 
+const INPUT_DEVICE_KEY = "vocal-studio:inputDevice";
+
 export default function Studio() {
   const engineRef = useRef<AudioEngine | null>(null);
   const recorderRef = useRef<MicRecorder | null>(null);
@@ -110,6 +112,9 @@ export default function Studio() {
   const isRestoringRef = useRef(false);
   const [recordingTargetId, setRecordingTargetId] = useState<string | null>(null);
   const recordingTargetRef = useRef<string | null>(null);
+  /** microphone chosen for recording; null means the system default */
+  const [selectedInputId, setSelectedInputId] = useState<string | null>(null);
+  const selectedInputIdRef = useRef<string | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const playStartRef = useRef(0);
   const playBaseRef = useRef(0);
@@ -428,6 +433,27 @@ export default function Studio() {
     }).catch(() => {});
   }, []);
 
+  const handleSelectInput = useCallback((id: string | null) => {
+    setSelectedInputId(id);
+    selectedInputIdRef.current = id;
+    try {
+      if (id) localStorage.setItem(INPUT_DEVICE_KEY, id);
+      else localStorage.removeItem(INPUT_DEVICE_KEY);
+    } catch {}
+  }, []);
+
+  // Restore the saved input after mount (not during render) to avoid a
+  // server/client hydration mismatch.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(INPUT_DEVICE_KEY);
+      if (saved) {
+        setSelectedInputId(saved);
+        selectedInputIdRef.current = saved;
+      }
+    } catch {}
+  }, []);
+
   const startRecord = useCallback(async (targetId?: string) => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -437,14 +463,36 @@ export default function Studio() {
     await eng.resume();
     recordingTargetRef.current = targetId || null;
     setRecordingTargetId(targetId || null);
-    try {
-      await recorderRef.current?.start();
-    } catch (e: any) {
+    const fail = (err: any) => {
       recordArmingRef.current = false;
       recordingTargetRef.current = null;
       setRecordingTargetId(null);
-      notify("Microphone access failed: " + (e?.message ?? e), "err");
-      return;
+      notify("Microphone access failed: " + (err?.message ?? err), "err");
+    };
+    const wantedInput = selectedInputIdRef.current;
+    try {
+      await recorderRef.current?.start(wantedInput);
+    } catch (e: any) {
+      const name = e?.name as string | undefined;
+      const unavailable =
+        !!wantedInput &&
+        (name === "OverconstrainedError" ||
+          name === "NotFoundError" ||
+          name === "ConstraintNotSatisfiedError");
+      if (!unavailable) {
+        fail(e);
+        return;
+      }
+      // The saved device (e.g. an iPhone that walked away) is gone. Fall back
+      // to the system default instead of blocking the take.
+      handleSelectInput(null);
+      notify("That microphone is unavailable — using the system default.", "err");
+      try {
+        await recorderRef.current?.start(null);
+      } catch (e2) {
+        fail(e2);
+        return;
+      }
     }
     recordArmingRef.current = false;
     let latencySec = 0;
@@ -478,7 +526,7 @@ export default function Studio() {
       // in context (no separate playback from zero).
       startFromRef.current(punchStart);
     }
-  }, [metronomeEnabled, recordWithBacking, measureRecordingLatency, notify, startMetronome]);
+  }, [metronomeEnabled, recordWithBacking, measureRecordingLatency, notify, startMetronome, handleSelectInput]);
 
   const pauseRecord = useCallback(() => {
     recorderRef.current?.pause();
@@ -2025,6 +2073,7 @@ export default function Studio() {
         duration={duration}
         inputLevel={level}
         recordTargetName={recordTargetName}
+        selectedInputId={selectedInputId}
         importBusy={importBusy}
         recordWithBacking={recordWithBacking}
         metronomeEnabled={metronomeEnabled}
@@ -2053,6 +2102,7 @@ export default function Studio() {
         onToggleLoop={() => setMaster((m) => ({ ...m, loopEnabled: !(m.loopEnabled ?? false) }))}
         onSetLoopStart={(s) => setMaster((m) => ({ ...m, loopStart: s }))}
         onSetLoopEnd={(s) => setMaster((m) => ({ ...m, loopEnd: s }))}
+        onSelectInput={handleSelectInput}
         onAddMarker={() => {
           const t = Math.round(playheadRef.current * 100) / 100;
           setMaster((m) => ({
