@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getEngine, type AudioEngine, type Track, type MasterSettings, DEFAULT_MASTER } from "@/lib/audio/engine";
 import { MicRecorder } from "@/lib/audio/recorder";
 import { renderMix, audioBufferToWav, downloadBlob } from "@/lib/audio/mixdown";
@@ -13,6 +13,7 @@ import { VocalChain } from "./VocalChain";
 import { Timeline } from "./Timeline";
 import { TrackDetail } from "./TrackDetail";
 import { Transport } from "./Transport";
+import { NewProjectModal } from "./NewProjectModal";
 import { Mixer } from "./Mixer";
 import { MasterPanel } from "./MasterPanel";
 import { ExportPanel } from "./ExportPanel";
@@ -33,7 +34,7 @@ import {
   type PlatformId,
 } from "@/lib/audio/mastering";
 import { InstrumentalLab } from "./InstrumentalLab";
-import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim, IconUpload } from "./icons";
+import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim, IconUpload, IconPlus } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
@@ -72,6 +73,26 @@ async function fileToAudioBuffer(
 }
 
 const INPUT_DEVICE_KEY = "vocal-studio:inputDevice";
+const CLOUD_BACKUPS_KEY = "vocal-studio:cloudBackups";
+
+type CloudBackup = { at: number; sig: string };
+
+/**
+ * Content fingerprint of everything a cloud push uploads. Comparing this with
+ * the fingerprint captured at push time tells us whether the open project has
+ * changes that only exist on this device, without relying on save timestamps
+ * (which keep moving even when the audio is unchanged).
+ */
+function projectSignature(tracks: Track[], master: MasterSettings, name: string): string {
+  return JSON.stringify({
+    name,
+    master,
+    tracks: tracks.map(({ buffer, ...rest }) => ({
+      ...rest,
+      buffer: buffer ? `${buffer.length}:${buffer.numberOfChannels}:${buffer.sampleRate}` : null,
+    })),
+  });
+}
 
 export default function Studio() {
   const engineRef = useRef<AudioEngine | null>(null);
@@ -121,6 +142,7 @@ export default function Studio() {
   const playheadRef = useRef(0);
   const isPlayingRef = useRef(false);
   const tracksRef = useRef<Track[]>([]);
+  const projectsRef = useRef<Project[]>([]);
   const rafRef = useRef<number>(0);
   const [toast, setToast] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
   const recStartRef = useRef(0);
@@ -147,10 +169,19 @@ export default function Studio() {
   }, []);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectBusy, setNewProjectBusy] = useState(false);
+  const reopenNewProjectRef = useRef(false);
+  /** projectId -> updatedAt timestamp of the last successful cloud push */
+  const [cloudBackups, setCloudBackups] = useState<Record<string, CloudBackup>>({});
 
   useEffect(() => {
     tracksRef.current = tracks;
   }, [tracks]);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   useEffect(() => {
     if (!toast) return;
@@ -452,6 +483,37 @@ export default function Studio() {
         selectedInputIdRef.current = saved;
       }
     } catch {}
+  }, []);
+
+  // Track which project versions made it to the cloud, so leaving a project
+  // can warn before unsynced work is left behind.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(CLOUD_BACKUPS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return;
+      const normalized: Record<string, CloudBackup> = {};
+      for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === "number") normalized[id] = { at: value, sig: "" };
+        else if (value && typeof value === "object") {
+          const v = value as { at?: unknown; sig?: unknown };
+          normalized[id] = { at: typeof v.at === "number" ? v.at : 0, sig: typeof v.sig === "string" ? v.sig : "" };
+        }
+      }
+      setCloudBackups(normalized);
+    } catch {}
+  }, []);
+
+  const markCloudBackup = useCallback((id: string | null, sig: string) => {
+    if (!id) return;
+    setCloudBackups((prev) => {
+      const next = { ...prev, [id]: { at: Date.now(), sig } };
+      try {
+        localStorage.setItem(CLOUD_BACKUPS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   }, []);
 
   const startRecord = useCallback(async (targetId?: string) => {
@@ -1484,7 +1546,7 @@ export default function Studio() {
   const saveCurrentProject = useCallback(async () => {
     const id = projectId || Math.random().toString(36).slice(2, 10);
     const now = Date.now();
-    const existing = projects.find((p) => p.id === id);
+    const existing = projectsRef.current.find((p) => p.id === id);
     const proj: Project = {
       id,
       name: projectName,
@@ -1507,14 +1569,22 @@ export default function Studio() {
         if (cc.autoSync) {
           setCloudSync({ state: "busy" });
           cloudPush(proj)
-            .then(() => setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Auto-synced to cloud" }))
+            .then((warnings) => {
+              if (warnings.length) {
+                // Partial cloud copy — keep showing it as not fully backed up.
+                setCloudSync({ state: "err", message: `${warnings.length} track${warnings.length === 1 ? "" : "s"} had no readable audio` });
+                return;
+              }
+              markCloudBackup(proj.id, projectSignature(tracks, master, projectName));
+              setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Auto-synced to cloud" });
+            })
             .catch((e) => setCloudSync({ state: "err", message: (e?.message ?? e) }));
         } else {
           setCloudSync({ state: "off" });
         }
       }
     } catch {}
-  }, [projectId, projectName, master, tracks, projects, refreshProjects]);
+  }, [projectId, projectName, master, tracks, refreshProjects, markCloudBackup]);
 
   // Keep a ref to the latest save so the unload flush never captures stale state.
   const saveRef = useRef<() => void>(() => {});
@@ -1541,19 +1611,19 @@ export default function Studio() {
     };
   }, []);
 
-  const handleCloudPush = useCallback(async () => {
+  const handleCloudPush = useCallback(async (): Promise<boolean> => {
     if (!isCloudConfigured()) {
       setCloudSync({ state: "err", message: "Cloud not configured" });
       notify("Cloud sync not configured.", "err");
-      return;
+      return false;
     }
-    if (cloudBusy) return;
+    if (cloudBusy) return false;
     setCloudBusy(true);
     setCloudSync({ state: "busy" });
     try {
       const id = projectId || Math.random().toString(36).slice(2, 10);
       const now = Date.now();
-      const existing = projects.find((p) => p.id === id);
+      const existing = projectsRef.current.find((p) => p.id === id);
       // Send the in-memory AudioBuffers straight to the cloud serializer.
       // Encoding to WAV here would force a decode round-trip and can fail for
       // legacy/corrupt buffers; serializeProjectForCloud already handles
@@ -1564,21 +1634,36 @@ export default function Studio() {
       }));
       const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? now, updatedAt: now, master, tracks: cloudTracks };
       const warnings = await cloudPush(proj);
+      if (!projectId) {
+        // Keep local state pointing at the id we just wrote to the cloud so
+        // the "backed up" badge and the next autosave agree, and keep a local
+        // copy so "Push" never leaves the project cloud-only.
+        await saveProject({ id, name: projectName, createdAt: now, updatedAt: now, master, tracks: tracks.map((t) => trackToProjectTrack(t)) });
+        setProjectId(id);
+        if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
+        await refreshProjects();
+      }
       if (warnings.length) {
+        // Metadata went up but some tracks have no readable audio in the cloud.
+        // Don't mark this project as backed up, and don't switch away from it.
         const who = warnings.join(", ");
         setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: `${warnings.length} track${warnings.length === 1 ? "" : "s"} had no readable audio` });
         notify(`Pushed, but no readable audio for: ${who}. Re-import or re-record those tracks.`, "err");
-      } else {
-        setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pushed to cloud" });
-        notify("Pushed to cloud");
+        return false;
       }
+      // Only mark backed up when every track's audio actually reached the cloud.
+      markCloudBackup(id, projectSignature(tracks, master, projectName));
+      setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pushed to cloud" });
+      notify("Pushed to cloud");
+      return true;
     } catch (e: any) {
       setCloudSync({ state: "err", message: (e?.message ?? e) });
       notify("Cloud push failed: " + (e?.message ?? e), "err");
+      return false;
     } finally {
       setCloudBusy(false);
     }
-  }, [cloudBusy, projectId, projectName, master, projects, tracks, notify]);
+  }, [cloudBusy, projectId, projectName, master, tracks, notify, markCloudBackup, refreshProjects]);
 
   const handleCloudPull = useCallback(async () => {
     if (!isCloudConfigured()) {
@@ -1675,13 +1760,16 @@ export default function Studio() {
       if (missingAudio > 0) bits.push("press Push to cloud to repair the cloud copy");
       notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
       setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pulled from cloud" });
+      if (missingAudio === 0 && keptLocal === 0 && proj.id) {
+        markCloudBackup(proj.id, projectSignature(newTracks, proj.master ?? master, proj.name || "Untitled Project"));
+      }
     } catch (e: any) {
       setCloudSync({ state: "err", message: (e?.message ?? e) });
       notify("Cloud pull failed: " + (e?.message ?? e) + " — your local project was not changed.", "err");
     } finally {
       setCloudBusy(false);
     }
-  }, [cloudBusy, master, notify, projectId, projectName, projects, refreshProjects, stop, tracks]);
+  }, [cloudBusy, master, notify, projectId, projectName, refreshProjects, stop, tracks, markCloudBackup]);
 
   const loadProjectById = useCallback(async (id: string) => {
     const proj = await loadProject(id);
@@ -1698,20 +1786,72 @@ export default function Studio() {
     setMaster(proj.master);
     setProjectName(proj.name);
     setProjectId(proj.id);
+    if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", proj.id);
+    historyRef.current = [];
+    historyIndexRef.current = -1;
     setProjectsOpen(false);
   }, [tracks]);
 
-  const newProject = useCallback(() => {
-    stop();
-    setSelectedId(null);
-    setDetailTrackId(null);
-    tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
-    setTracks([]);
-    setMaster(DEFAULT_MASTER);
-    setProjectName("Untitled Project");
-    setProjectId(null);
-    notify("New project");
-  }, [tracks, stop, notify]);
+  const openNewProject = useCallback(() => {
+    if (isRecording) {
+      notify("Stop recording before starting a new project.", "err");
+      return;
+    }
+    setNewProjectOpen(true);
+  }, [isRecording, notify]);
+
+  const createFreshProject = useCallback(async (name: string) => {
+    setNewProjectBusy(true);
+    try {
+      stop();
+      setSelectedId(null);
+      setDetailTrackId(null);
+      setRecordingTargetId(null);
+      recordingTargetRef.current = null;
+      setIsPaused(false);
+      tracks.forEach((t) => engineRef.current?.removeTrack(t.id));
+      tracksRef.current = [];
+      setTracks([]);
+      setMaster(DEFAULT_MASTER);
+      setProjectName(name);
+      playheadRef.current = 0;
+      setPlayhead(0);
+      setAiEngineerStatus("");
+      setEngineerReport(null);
+      historyRef.current = [];
+      historyIndexRef.current = -1;
+      // Persist the empty project immediately so a reload restores this fresh
+      // studio (the autosave effect intentionally ignores empty sessions).
+      const id = Math.random().toString(36).slice(2, 10);
+      const now = Date.now();
+      const proj: Project = { id, name, createdAt: now, updatedAt: now, master: DEFAULT_MASTER, tracks: [] };
+      await saveProject(proj);
+      setProjectId(id);
+      if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
+      await refreshProjects();
+      setSaveState("saved");
+      setCloudSync({ state: "off" });
+      setTab("tracks");
+      setProjectsOpen(false);
+      setNewProjectOpen(false);
+      notify(`Started “${name}”`);
+    } catch (e: any) {
+      notify("Could not create project: " + (e?.message ?? e), "err");
+    } finally {
+      setNewProjectBusy(false);
+    }
+  }, [tracks, stop, notify, refreshProjects]);
+
+  const handlePushAndCreate = useCallback(async (name: string) => {
+    setNewProjectBusy(true);
+    try {
+      const ok = await handleCloudPush();
+      if (!ok) return;
+      await createFreshProject(name);
+    } finally {
+      setNewProjectBusy(false);
+    }
+  }, [handleCloudPush, createFreshProject]);
 
   const restoreSnapshot = useCallback((snap: { tracks: Track[]; master: MasterSettings; projectName: string }) => {
     stop();
@@ -1758,11 +1898,14 @@ export default function Studio() {
 
   useEffect(() => {
     if (isRestoringRef.current) return;
-    if (tracks.length === 0) return;
+    // An untouched, unnamed session has nothing to remember yet. Once a project
+    // id exists (including a freshly created empty project) keep local state in
+    // sync so renames and master tweaks survive a reload.
+    if (tracks.length === 0 && !projectId) return;
     const t = setTimeout(async () => {
       const id = projectId || Math.random().toString(36).slice(2, 10);
       if (!projectId) setProjectId(id);
-      const existing = projects.find((p) => p.id === id);
+      const existing = projectsRef.current.find((p) => p.id === id);
       const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map((t) => trackToProjectTrack(t)) };
       setSaveState("saving");
       await saveProject(proj);
@@ -1771,7 +1914,7 @@ export default function Studio() {
       await refreshProjects();
     }, 1500);
     return () => clearTimeout(t);
-  }, [tracks, master, projectName, projectId, projects, refreshProjects]);
+  }, [tracks, master, projectName, projectId, refreshProjects]);
 
   const insertAsset = useCallback(async (asset: any) => {
     try {
@@ -1876,6 +2019,18 @@ export default function Studio() {
   const recordTargetName = tracks.find((t) => t.id === recordingTargetId)?.name ?? null;
   const canUndo = historyIndexRef.current > 0;
   const canRedo = historyIndexRef.current < historyRef.current.length - 1;
+  const currentProjectSig = useMemo(
+    () => projectSignature(tracks, master, projectName),
+    [tracks, master, projectName]
+  );
+  const activeBackup = projectId ? cloudBackups[projectId] : undefined;
+  const projectHasWork = tracks.length > 0;
+  const projectUnsynced =
+    projectHasWork && (!cloudConfigured || !activeBackup || activeBackup.sig !== currentProjectSig);
+  const isProjectBackedUp = (p: Project) =>
+    p.id === projectId
+      ? cloudConfigured && !!activeBackup && activeBackup.sig === currentProjectSig
+      : cloudConfigured && (cloudBackups[p.id]?.at ?? 0) >= p.updatedAt;
 
   const NAV: { group: string; items: { key: typeof tab; label: string; icon: React.ReactNode }[] }[] = [
     {
@@ -1952,6 +2107,17 @@ export default function Studio() {
             className="!bg-transparent !border-transparent hover:!border-white/10 focus:!border-[#7c5cff]/60 !px-2 !py-1 text-[13px] font-medium w-[146px] sm:w-[190px] rounded-md min-w-0 shrink truncate"
             aria-label="Project name"
           />
+
+          <button
+            onClick={openNewProject}
+            disabled={isRecording}
+            className="btn !h-8 !px-2 sm:!px-2.5 shrink-0 disabled:opacity-40"
+            title="Start a new project"
+            aria-label="New project"
+          >
+            <IconPlus size={14} />
+            <span className="hidden sm:inline text-[11px]">New</span>
+          </button>
 
           <span className="hidden lg:flex items-center gap-1.5 text-[10px] text-[#6f778b]">
             <span
@@ -2157,6 +2323,16 @@ export default function Studio() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar px-2.5 py-3">
+            <button
+              onClick={() => { setMobileNav(false); openNewProject(); }}
+              disabled={isRecording}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg mb-3 border border-[#7c5cff]/30 bg-[#7c5cff]/12 text-[12.5px] text-white hover:bg-[#7c5cff]/20 disabled:opacity-40 transition"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#7c5cff] to-[#2dd4bf] text-black">
+                <IconPlus size={13} />
+              </span>
+              New project
+            </button>
             {NAV.map((g) => (
               <div key={g.group} className="mb-4">
                 <div className="text-[9px] uppercase tracking-[0.16em] text-[#5f6779] px-2 mb-1.5">
@@ -2344,8 +2520,21 @@ export default function Studio() {
                 <IconX size={16} />
               </button>
             </div>
+            <button
+              onClick={() => { setProjectsOpen(false); openNewProject(); }}
+              disabled={isRecording}
+              className="w-full flex items-center gap-3 rounded-xl border border-[#7c5cff]/35 bg-[#7c5cff]/12 p-3 mb-4 hover:bg-[#7c5cff]/20 disabled:opacity-40 transition text-left"
+            >
+              <span className="h-9 w-9 shrink-0 rounded-xl bg-gradient-to-br from-[#7c5cff] to-[#2dd4bf] text-black flex items-center justify-center">
+                <IconPlus size={17} />
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-[12.5px] font-semibold text-white">New project</span>
+                <span className="block text-[10px] text-[#9aa1b4]">Clean studio, empty timeline</span>
+              </span>
+              <span className="text-[#b9a6ff] text-sm shrink-0">→</span>
+            </button>
             <div className="flex gap-1.5 mb-4 flex-wrap">
-              <button onClick={newProject} className="btn btn-sm">New</button>
               <button onClick={saveCurrentProject} className="btn btn-sm btn-primary">Save current</button>
               <button onClick={handleCloudPush} disabled={cloudBusy} className="btn btn-sm btn-accent">
                 {cloudBusy ? "Pushing…" : "Push to cloud"}
@@ -2387,8 +2576,18 @@ export default function Studio() {
                     <div className="text-[12.5px] truncate">
                       {p.name} {p.id === projectId && <span className="text-[10px] text-[#b9a6ff]">· open</span>}
                     </div>
-                    <div className="text-[10px] text-[#7f879b]">
-                      {new Date(p.updatedAt).toLocaleString()} · {p.tracks.length} tracks
+                    <div className="text-[10px] text-[#7f879b] flex items-center gap-1.5 flex-wrap">
+                      <span>{new Date(p.updatedAt).toLocaleString()} · {p.tracks.length} track{p.tracks.length === 1 ? "" : "s"}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
+                          isProjectBackedUp(p)
+                            ? "bg-[#3ddc97]/12 text-[#8fe3bd]"
+                            : "bg-[#f59e0b]/12 text-[#fcd34d]"
+                        }`}
+                      >
+                        <span className={`w-1 h-1 rounded-full ${isProjectBackedUp(p) ? "bg-[#3ddc97]" : "bg-[#fbbf24]"}`} />
+                        {isProjectBackedUp(p) ? "Cloud" : "Local only"}
+                      </span>
                     </div>
                   </div>
                   <button onClick={() => loadProjectById(p.id)} className="btn btn-sm btn-primary">Open</button>
@@ -2455,7 +2654,35 @@ export default function Studio() {
         </div>
       )}
 
-      <SettingsModal open={settingsOpen} onClose={() => { setSettingsOpen(false); setCloudConfigured(isCloudConfigured()); }} />
+      {newProjectOpen && (
+        <NewProjectModal
+          currentName={projectName}
+          hasWork={projectHasWork}
+          unsynced={projectUnsynced}
+          cloudConfigured={cloudConfigured}
+          busy={newProjectBusy}
+          onClose={() => { if (!newProjectBusy) setNewProjectOpen(false); }}
+          onCreate={(name) => { void createFreshProject(name); }}
+          onPushAndCreate={(name) => { void handlePushAndCreate(name); }}
+          onOpenSettings={() => {
+            reopenNewProjectRef.current = true;
+            setNewProjectOpen(false);
+            setSettingsOpen(true);
+          }}
+        />
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false);
+          setCloudConfigured(isCloudConfigured());
+          if (reopenNewProjectRef.current) {
+            reopenNewProjectRef.current = false;
+            setNewProjectOpen(true);
+          }
+        }}
+      />
     </div>
   );
 }
