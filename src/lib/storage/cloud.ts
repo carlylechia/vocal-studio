@@ -1,6 +1,7 @@
 "use client";
 
 import { getEngine } from "@/lib/audio/engine";
+import { normalizeProjectName } from "@/lib/storage/projects";
 
 export type CloudConfig = { url: string; key: string; table: string; autoSync?: boolean };
 
@@ -228,13 +229,15 @@ export async function serializeProjectForCloud(project: any): Promise<any> {
       return { ...t, buffer: encoded };
     })
   );
-  const out: any = { ...project, tracks };
+  const name = normalizeProjectName(project?.name);
+  const out: any = { ...project, id: project?.id, name, tracks };
   if (skipped.length) out.__skippedAudio = skipped;
   return out;
 }
 
 export async function deserializeProjectFromCloud(data: any, ctx?: AudioContext | null): Promise<any> {
   if (!data || typeof data !== "object") throw new Error("Cloud project data is missing");
+  const name = normalizeProjectName(data.name);
   const tracks = await Promise.all(
     (data.tracks ?? []).map(async (t: any) => {
       let buffer = t?.buffer ?? null;
@@ -267,7 +270,7 @@ export async function deserializeProjectFromCloud(data: any, ctx?: AudioContext 
       return { ...t, buffer };
     })
   );
-  return { ...data, tracks };
+  return { ...data, name, tracks };
 }
 
 function cloudErrorText(res: Response, fallback: string): Promise<string> {
@@ -312,7 +315,7 @@ async function cloudPushOnce(project: any): Promise<string[]> {
     throw new Error(`Cloud upload stopped: ${sourceAudioTracks} audio track${sourceAudioTracks === 1 ? "" : "s"} became ${encodedAudioTracks} before upload`);
   }
   if (encodedAudioTracks === 0) {
-    const existingUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
+    const existingUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=id,name,data&limit=1`;
     const existingRes = await fetchWithTimeout(existingUrl, { headers: await headers() });
     if (!existingRes.ok) throw new Error(`Cloud upload preflight failed: ${await existingRes.text()}`);
     const existingRows = await existingRes.json();
@@ -322,7 +325,15 @@ async function cloudPushOnce(project: any): Promise<string[]> {
       throw new Error("Cloud upload stopped: this project has no readable local audio, so the existing cloud recordings were protected");
     }
   }
-  const body = JSON.stringify([{ id: project.id, name: project.name, data: { ...payload, __skippedAudio: undefined }, updated_at: new Date(project.updatedAt || Date.now()).toISOString() }]);
+  const id = typeof project.id === "string" && project.id ? project.id : "";
+  const name = normalizeProjectName(project.name);
+  // Keep the relational row and the embedded project record on the same id/name.
+  const body = JSON.stringify([{
+    id,
+    name,
+    data: { ...payload, id, name, __skippedAudio: undefined },
+    updated_at: new Date(project.updatedAt || Date.now()).toISOString(),
+  }]);
   const bodySizeMB = new Blob([body]).size / 1024 / 1024;
   if (bodySizeMB > 25) {
     throw new Error(`Cloud upload stopped: project payload is ${bodySizeMB.toFixed(2)} MB (too large for a single sync). Trim or split the project, or remove some tracks/audio before pushing.`);
@@ -334,15 +345,20 @@ async function cloudPushOnce(project: any): Promise<string[]> {
   });
   if (!res.ok) throw new Error(await cloudErrorText(res, "Cloud push failed"));
 
-  // Do not trust a successful POST alone. Read the row back and verify that
-  // every audio payload survived the JSONB write. This catches regressions
-  // such as Blob -> {} before the user loses confidence in the backup.
+  // Do not trust a successful POST alone. Read the row back and verify the
+  // name is identical in both places AND every audio payload survived JSONB.
+  const verifyUrl = `${url}?id=eq.${encodeURIComponent(id)}&select=id,name,data&limit=1`;
+  const verifyRes = await fetchWithTimeout(verifyUrl, { headers: await headers() });
+  if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await cloudErrorText(verifyRes, "verify failed")}`);
+  const rows = await verifyRes.json();
+  const storedRow = rows?.[0];
+  const storedName = normalizeProjectName(storedRow?.name, "");
+  const storedDataName = normalizeProjectName(storedRow?.data?.name, "");
+  if (storedName !== name || storedDataName !== name) {
+    throw new Error(`Cloud upload verification failed for project name "${name}"`);
+  }
   if (encodedAudioTracks > 0) {
-    const verifyUrl = `${url}?id=eq.${encodeURIComponent(project.id)}&select=data&limit=1`;
-    const verifyRes = await fetchWithTimeout(verifyUrl, { headers: await headers() });
-    if (!verifyRes.ok) throw new Error(`Cloud upload was sent but could not be verified: ${await cloudErrorText(verifyRes, "verify failed")}`);
-    const rows = await verifyRes.json();
-    const storedTracks = Array.isArray(rows?.[0]?.data?.tracks) ? rows[0].data.tracks : [];
+    const storedTracks = Array.isArray(storedRow?.data?.tracks) ? storedRow.data.tracks : [];
     const storedById = new Map<string, any>(storedTracks.map((t: any) => [t?.id, t] as [string, any]));
     for (const uploaded of payload.tracks ?? []) {
       const encoded = uploaded?.buffer;
@@ -380,7 +396,9 @@ export async function cloudPush(project: any, attempt = 0): Promise<string[]> {
 async function cloudPullOnce(): Promise<any[]> {
   const c = loadCloudConfig();
   if (!c.url) throw new Error("Cloud not configured");
-  const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}?select=data&order=updated_at.desc`;
+  // `name` is a column on the row AND part of the project JSON. Pull both so
+  // a stale/missing copy can never silently rename or mix in another project.
+  const url = `${c.url.replace(/\/$/, "")}/rest/v1/${c.table}?select=id,name,data,updated_at&order=updated_at.desc`;
   const res = await fetchWithTimeout(url, { headers: await headers() });
   if (!res.ok) throw new Error(await res.text());
   const rows = await res.json();
@@ -389,7 +407,10 @@ async function cloudPullOnce(): Promise<any[]> {
   const out: any[] = [];
   for (const r of rows) {
     try {
-      out.push(await deserializeProjectFromCloud(r.data, ctx));
+      const data = r?.data && typeof r.data === "object" ? r.data : {};
+      const name = normalizeProjectName(r?.name, normalizeProjectName(data.name));
+      const id = typeof r?.id === "string" && r.id ? r.id : data.id;
+      out.push(await deserializeProjectFromCloud({ ...data, id, name }, ctx));
     } catch {
       // Skip a malformed row instead of failing the whole pull.
     }

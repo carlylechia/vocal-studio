@@ -48,6 +48,15 @@ export type Project = {
   tracks: ProjectTrack[];
 };
 
+export const DEFAULT_PROJECT_NAME = "Untitled Project";
+
+/** Canonical persisted project name. `name` is data, not transient header text. */
+export function normalizeProjectName(name: unknown, fallback = DEFAULT_PROJECT_NAME): string {
+  if (typeof name !== "string") return fallback;
+  const trimmed = name.trim();
+  return trimmed || fallback;
+}
+
 const DB_NAME = "teChia-studio";
 const STORE = "projects";
 
@@ -67,9 +76,20 @@ function openDB(): Promise<IDBDatabase> {
 
 export async function saveProject(project: Project) {
   const db = await openDB();
+  const value: Project = { ...project, name: normalizeProjectName(project.name) };
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put(project);
+    const store = tx.objectStore(STORE);
+    const getReq = store.get(value.id);
+    getReq.onsuccess = () => {
+      const existing = getReq.result as Project | undefined;
+      // Do not let an older async snapshot overwrite a newer project name/data.
+      if (existing && Number(existing.updatedAt ?? 0) > Number(value.updatedAt ?? 0)) {
+        return;
+      }
+      store.put(value);
+    };
+    getReq.onerror = () => reject(getReq.error);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -80,7 +100,10 @@ export async function loadProject(id: string): Promise<Project | null> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readonly");
     const req = tx.objectStore(STORE).get(id);
-    req.onsuccess = () => resolve(req.result || null);
+    req.onsuccess = () => {
+      const project = req.result as Project | null;
+      resolve(project ? { ...project, name: normalizeProjectName(project.name) } : null);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -90,7 +113,10 @@ export async function listProjects(): Promise<Project[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readonly");
     const req = tx.objectStore(STORE).getAll();
-    req.onsuccess = () => resolve(req.result || []);
+    req.onsuccess = () => {
+      const projects = (req.result || []) as Project[];
+      resolve(projects.map((project) => ({ ...project, name: normalizeProjectName(project.name) })));
+    };
     req.onerror = () => reject(req.error);
   });
 }

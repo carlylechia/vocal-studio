@@ -38,7 +38,7 @@ import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSpar
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
 import { CoachTips } from "./CoachTips";
-import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, type Project, type ProjectTrack } from "@/lib/storage/projects";
+import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, normalizeProjectName, DEFAULT_PROJECT_NAME, type Project, type ProjectTrack } from "@/lib/storage/projects";
 import { cloudPush, cloudPull, isCloudConfigured, exportProjectFileBlob, loadCloudConfig } from "@/lib/storage/cloud";
 import { SettingsModal } from "./SettingsModal";
 
@@ -85,7 +85,7 @@ type CloudBackup = { at: number; sig: string };
  */
 function projectSignature(tracks: Track[], master: MasterSettings, name: string): string {
   return JSON.stringify({
-    name,
+    name: normalizeProjectName(name),
     master,
     tracks: tracks.map(({ buffer, ...rest }) => ({
       ...rest,
@@ -110,7 +110,8 @@ export default function Studio() {
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [projectName, setProjectName] = useState("Untitled Project");
+  const projectIdRef = useRef<string | null>(null);
+  const [projectName, setProjectName] = useState(DEFAULT_PROJECT_NAME);
   const [level, setLevel] = useState(0);
   const [importStatus, setImportStatus] = useState("");
   const [importBusy, setImportBusy] = useState(false);
@@ -191,6 +192,11 @@ export default function Studio() {
 
   const notify = useCallback((msg: string, kind: "ok" | "err" = "ok") => {
     setToast({ msg, kind });
+  }, []);
+
+  const setActiveProjectId = useCallback((id: string | null) => {
+    projectIdRef.current = id;
+    setProjectId(id);
   }, []);
 
   const stopMetronome = useCallback(() => {
@@ -1544,23 +1550,27 @@ export default function Studio() {
   }, []);
 
   const saveCurrentProject = useCallback(async () => {
-    const id = projectId || Math.random().toString(36).slice(2, 10);
+    const id = projectIdRef.current || projectId || Math.random().toString(36).slice(2, 10);
+    const wasUnassigned = !projectIdRef.current && !projectId;
     const now = Date.now();
     const existing = projectsRef.current.find((p) => p.id === id);
     const proj: Project = {
       id,
-      name: projectName,
+      name: normalizeProjectName(projectName),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       master,
       tracks: tracks.map((t) => trackToProjectTrack(t)),
     };
     setSaveState("saving");
+    if (wasUnassigned) setActiveProjectId(id);
     await saveProject(proj);
+    // A slower save for a previous project must not steal the active session.
+    if (projectIdRef.current !== id) return;
     setSaveState("saved");
-    setProjectId(id);
     if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
     await refreshProjects();
+    if (projectIdRef.current !== id) return;
     setImportStatus("Project saved.");
     // Auto-sync to cloud if configured
     try {
@@ -1584,7 +1594,7 @@ export default function Studio() {
         }
       }
     } catch {}
-  }, [projectId, projectName, master, tracks, refreshProjects, markCloudBackup]);
+  }, [projectId, projectName, master, tracks, refreshProjects, markCloudBackup, setActiveProjectId]);
 
   // Keep a ref to the latest save so the unload flush never captures stale state.
   const saveRef = useRef<() => void>(() => {});
@@ -1639,7 +1649,7 @@ export default function Studio() {
         // the "backed up" badge and the next autosave agree, and keep a local
         // copy so "Push" never leaves the project cloud-only.
         await saveProject({ id, name: projectName, createdAt: now, updatedAt: now, master, tracks: tracks.map((t) => trackToProjectTrack(t)) });
-        setProjectId(id);
+        setActiveProjectId(id);
         if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
         await refreshProjects();
       }
@@ -1663,7 +1673,7 @@ export default function Studio() {
     } finally {
       setCloudBusy(false);
     }
-  }, [cloudBusy, projectId, projectName, master, tracks, notify, markCloudBackup, refreshProjects]);
+  }, [cloudBusy, projectId, projectName, master, tracks, notify, markCloudBackup, refreshProjects, setActiveProjectId]);
 
   const handleCloudPull = useCallback(async () => {
     if (!isCloudConfigured()) {
@@ -1690,25 +1700,35 @@ export default function Studio() {
         await saveProject(backup);
       }
 
+      const currentName = normalizeProjectName(projectName);
       const remote = await cloudPull();
-      if (remote.length === 0) {
-        setCloudSync({ state: "err", message: "No cloud projects found" });
-        notify("No cloud projects found.", "err");
+      // A pull is scoped to THIS project. Never choose `remote[0]`, and never
+      // merge tracks across projects: id + name must agree before any data moves.
+      const nameMatches = remote.filter((p) => normalizeProjectName(p?.name) === currentName);
+      const proj = projectId
+        ? nameMatches.find((p) => p?.id === projectId)
+        : nameMatches.length === 1
+          ? nameMatches[0]
+          : undefined;
+      if (!proj) {
+        const message = `No cloud project matching “${currentName}”${projectId ? " for this project" : ""}. Nothing was pulled; rename/push the matching project first.`;
+        setCloudSync({ state: "err", message });
+        notify(message, "err");
         return;
       }
-      const proj = remote[0];
       const remoteTracks: ProjectTrack[] = Array.isArray(proj?.tracks) ? proj.tracks : [];
+      // Local audio/local-only tracks may only supplement the SAME saved project.
+      const canMergeLocal = !!projectId && proj.id === projectId;
 
-      // 2. Merge remote metadata with local audio by track id.
+      // 2. Merge remote metadata with local audio by track id for this same project.
       //    Legacy cloud rows stored Blobs as `{}`, so keep the
       //    audio that still lives on this device.
-      const localById = new Map(tracks.map((t) => [t.id, t]));
+      const localById = new Map(canMergeLocal ? tracks.map((t) => [t.id, t]) : []);
       const remoteIds = new Set<string>();
       let missingAudio = 0;
       let remoteAudioTracks = 0;
-      let localAudioTracks = 0;
+      const localAudioTracks = canMergeLocal ? tracks.filter((t) => !!t.buffer).length : 0;
       const merged: ProjectTrack[] = [];
-      tracks.forEach((t) => { if (t.buffer) localAudioTracks++; });
       for (const pt of remoteTracks) {
         remoteIds.add(pt.id);
         const local = localById.get(pt.id);
@@ -1718,12 +1738,14 @@ export default function Studio() {
         if (!buffer) missingAudio++;
         merged.push({ ...pt, buffer });
       }
-      // Keep tracks that only exist on this device.
+      // Keep tracks that only exist on this device for this same project.
       let keptLocal = 0;
-      for (const t of tracks) {
-        if (remoteIds.has(t.id)) continue;
-        merged.push(trackToProjectTrack(t));
-        keptLocal++;
+      if (canMergeLocal) {
+        for (const t of tracks) {
+          if (remoteIds.has(t.id)) continue;
+          merged.push(trackToProjectTrack(t));
+          keptLocal++;
+        }
       }
 
       // A legacy row can contain perfectly valid metadata but
@@ -1747,8 +1769,8 @@ export default function Studio() {
       tracksRef.current = newTracks;
       setTracks(newTracks);
       setMaster(proj.master ?? master);
-      setProjectName(proj.name || "Untitled Project");
-      setProjectId(proj.id);
+      setProjectName(normalizeProjectName(proj.name));
+      setActiveProjectId(proj.id);
       if (typeof window !== "undefined" && proj.id) localStorage.setItem("vocal-studio:lastProject", proj.id);
       await refreshProjects();
       setProjectsOpen(false);
@@ -1761,7 +1783,7 @@ export default function Studio() {
       notify(bits.join(" · "), missingAudio > 0 ? "err" : "ok");
       setCloudSync({ state: "ok", last: new Date().toLocaleTimeString(), message: "Pulled from cloud" });
       if (missingAudio === 0 && keptLocal === 0 && proj.id) {
-        markCloudBackup(proj.id, projectSignature(newTracks, proj.master ?? master, proj.name || "Untitled Project"));
+        markCloudBackup(proj.id, projectSignature(newTracks, proj.master ?? master, normalizeProjectName(proj.name)));
       }
     } catch (e: any) {
       setCloudSync({ state: "err", message: (e?.message ?? e) });
@@ -1769,7 +1791,7 @@ export default function Studio() {
     } finally {
       setCloudBusy(false);
     }
-  }, [cloudBusy, master, notify, projectId, projectName, refreshProjects, stop, tracks, markCloudBackup]);
+  }, [cloudBusy, master, notify, projectId, projectName, refreshProjects, stop, tracks, markCloudBackup, setActiveProjectId]);
 
   const loadProjectById = useCallback(async (id: string) => {
     const proj = await loadProject(id);
@@ -1783,14 +1805,14 @@ export default function Studio() {
       newTracks.push(t);
     }
     setTracks(newTracks);
-    setMaster(proj.master);
-    setProjectName(proj.name);
-    setProjectId(proj.id);
+    setMaster(proj.master ?? DEFAULT_MASTER);
+    setProjectName(normalizeProjectName(proj.name));
+    setActiveProjectId(proj.id);
     if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", proj.id);
     historyRef.current = [];
     historyIndexRef.current = -1;
     setProjectsOpen(false);
-  }, [tracks]);
+  }, [tracks, setActiveProjectId]);
 
   const openNewProject = useCallback(() => {
     if (isRecording) {
@@ -1803,6 +1825,7 @@ export default function Studio() {
   const createFreshProject = useCallback(async (name: string) => {
     setNewProjectBusy(true);
     try {
+      const normalizedName = normalizeProjectName(name);
       stop();
       setSelectedId(null);
       setDetailTrackId(null);
@@ -1813,7 +1836,7 @@ export default function Studio() {
       tracksRef.current = [];
       setTracks([]);
       setMaster(DEFAULT_MASTER);
-      setProjectName(name);
+      setProjectName(normalizedName);
       playheadRef.current = 0;
       setPlayhead(0);
       setAiEngineerStatus("");
@@ -1824,9 +1847,9 @@ export default function Studio() {
       // studio (the autosave effect intentionally ignores empty sessions).
       const id = Math.random().toString(36).slice(2, 10);
       const now = Date.now();
-      const proj: Project = { id, name, createdAt: now, updatedAt: now, master: DEFAULT_MASTER, tracks: [] };
+      const proj: Project = { id, name: normalizedName, createdAt: now, updatedAt: now, master: DEFAULT_MASTER, tracks: [] };
       await saveProject(proj);
-      setProjectId(id);
+      setActiveProjectId(id);
       if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
       await refreshProjects();
       setSaveState("saved");
@@ -1834,13 +1857,13 @@ export default function Studio() {
       setTab("tracks");
       setProjectsOpen(false);
       setNewProjectOpen(false);
-      notify(`Started “${name}”`);
+      notify(`Started “${normalizedName}”`);
     } catch (e: any) {
       notify("Could not create project: " + (e?.message ?? e), "err");
     } finally {
       setNewProjectBusy(false);
     }
-  }, [tracks, stop, notify, refreshProjects]);
+  }, [tracks, stop, notify, refreshProjects, setActiveProjectId]);
 
   const handlePushAndCreate = useCallback(async (name: string) => {
     setNewProjectBusy(true);
@@ -1898,23 +1921,24 @@ export default function Studio() {
 
   useEffect(() => {
     if (isRestoringRef.current) return;
-    // An untouched, unnamed session has nothing to remember yet. Once a project
-    // id exists (including a freshly created empty project) keep local state in
-    // sync so renames and master tweaks survive a reload.
-    if (tracks.length === 0 && !projectId) return;
+    // An untouched, default-named empty session has nothing to remember yet.
+    // Once a project id exists OR the user names an empty project, persist it
+    // so the name and empty timeline survive reload.
+    if (tracks.length === 0 && !projectId && normalizeProjectName(projectName) === DEFAULT_PROJECT_NAME) return;
     const t = setTimeout(async () => {
       const id = projectId || Math.random().toString(36).slice(2, 10);
-      if (!projectId) setProjectId(id);
+      if (!projectId) setActiveProjectId(id);
       const existing = projectsRef.current.find((p) => p.id === id);
-      const proj: Project = { id, name: projectName, createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map((t) => trackToProjectTrack(t)) };
+      const proj: Project = { id, name: normalizeProjectName(projectName), createdAt: existing?.createdAt ?? Date.now(), updatedAt: Date.now(), master, tracks: tracks.map((t) => trackToProjectTrack(t)) };
       setSaveState("saving");
       await saveProject(proj);
+      if (projectIdRef.current !== id) return;
       setSaveState("saved");
-      if (typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
       await refreshProjects();
+      if (projectIdRef.current === id && typeof window !== "undefined") localStorage.setItem("vocal-studio:lastProject", id);
     }, 1500);
     return () => clearTimeout(t);
-  }, [tracks, master, projectName, projectId, refreshProjects]);
+  }, [tracks, master, projectName, projectId, refreshProjects, setActiveProjectId]);
 
   const insertAsset = useCallback(async (asset: any) => {
     try {
@@ -2104,6 +2128,7 @@ export default function Studio() {
           <input
             value={projectName}
             onChange={(e) => setProjectName(e.target.value)}
+            onBlur={() => setProjectName((name) => normalizeProjectName(name))}
             className="!bg-transparent !border-transparent hover:!border-white/10 focus:!border-[#7c5cff]/60 !px-2 !py-1 text-[13px] font-medium w-[146px] sm:w-[190px] rounded-md min-w-0 shrink truncate"
             aria-label="Project name"
           />
