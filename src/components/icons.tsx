@@ -217,3 +217,15 @@ export const IconHeadphones = (p: IconProps) => (
     <rect x="17" y="13.5" width="4.2" height="7" rx="2" />
   </Svg>
 );
+export const IconCheck = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.5 12.5l5 5 10-11" />
+  </Svg>
+);
+export const IconArrowRight = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 12h15" />
+    <path d="M13 6l6 6-6 6" />
+  </Svg>
+);
+

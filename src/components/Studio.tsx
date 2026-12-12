@@ -37,6 +37,8 @@ import { InstrumentalLab } from "./InstrumentalLab";
 import { IconMenu, IconX, IconUndo, IconRedo, IconFolder, IconSettings, IconSparkles, IconWave, IconGrid, IconPiano, IconDrum, IconSliders, IconSave, IconDownload, IconMic, IconTrim, IconUpload, IconPlus } from "./icons";
 import { AssetLibrary } from "./AssetLibrary";
 import { AIPanel } from "./AIPanel";
+import { ProducerHub } from "./producer/ProducerHub";
+import { CreditsPill, CreditsModal } from "./producer/CreditsWidget";
 import { CoachTips } from "./CoachTips";
 import { saveProject, loadProject, listProjects, deleteProject, trackToProjectTrack, projectTrackToTrack, normalizeProjectName, DEFAULT_PROJECT_NAME, type Project, type ProjectTrack } from "@/lib/storage/projects";
 import { cloudPush, cloudPull, isCloudConfigured, exportProjectFileBlob, loadCloudConfig } from "@/lib/storage/cloud";
@@ -105,7 +107,7 @@ export default function Studio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [master, setMaster] = useState<MasterSettings>(DEFAULT_MASTER);
-  const [tab, setTab] = useState<"tracks" | "timeline" | "vocal" | "instrumental" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
+  const [tab, setTab] = useState<"tracks" | "timeline" | "vocal" | "instrumental" | "producer" | "mixer" | "master" | "export" | "acapella" | "midi" | "drums" | "piano" | "analyzer" | "assets" | "ai">("tracks");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -141,6 +143,8 @@ export default function Studio() {
   const playStartRef = useRef(0);
   const playBaseRef = useRef(0);
   const playheadRef = useRef(0);
+  /** Stop means restart: the next Play always begins at 0, pause resumes. */
+  const restartOnPlayRef = useRef(true);
   const isPlayingRef = useRef(false);
   const tracksRef = useRef<Track[]>([]);
   const projectsRef = useRef<Project[]>([]);
@@ -699,6 +703,7 @@ export default function Studio() {
         setIsPlaying(false);
         playheadRef.current = 0;
         setPlayhead(0);
+        restartOnPlayRef.current = true;
         return;
       }
       rafRef.current = requestAnimationFrame(tick);
@@ -743,6 +748,7 @@ export default function Studio() {
       });
       isPlayingRef.current = true;
       setIsPlaying(true);
+      restartOnPlayRef.current = false;
       startRaf();
     },
     [startRaf]
@@ -755,7 +761,7 @@ export default function Studio() {
   const play = useCallback(async () => {
     await engineRef.current?.resume();
     const dur = projectDuration();
-    let pos = playheadRef.current;
+    let pos = restartOnPlayRef.current ? 0 : playheadRef.current;
     if (dur <= 0.02) {
       notify("Add or record audio first.", "err");
       return;
@@ -774,6 +780,7 @@ export default function Studio() {
     cancelAnimationFrame(rafRef.current);
     playheadRef.current = pos;
     setPlayhead(pos);
+    restartOnPlayRef.current = false;
   }, [currentPos, projectDuration]);
 
   useEffect(() => {
@@ -787,6 +794,7 @@ export default function Studio() {
     cancelAnimationFrame(rafRef.current);
     playheadRef.current = 0;
     setPlayhead(0);
+    restartOnPlayRef.current = true;
   }, []);
 
   const seek = useCallback(
@@ -795,6 +803,7 @@ export default function Studio() {
       const pos = Math.max(0, Math.min(dur > 0 ? dur : sec, sec));
       playheadRef.current = pos;
       setPlayhead(pos);
+      restartOnPlayRef.current = false;
       if (isPlayingRef.current) startFrom(pos);
     },
     [projectDuration, startFrom]
@@ -2070,6 +2079,7 @@ export default function Studio() {
     {
       group: "Create",
       items: [
+        { key: "producer", label: "AI Producer", icon: <IconSparkles size={15} /> },
         { key: "instrumental", label: "Instrumental Lab", icon: <IconSparkles size={15} /> },
         { key: "vocal", label: "Vocal Chain", icon: <IconSparkles size={15} /> },
         { key: "piano", label: "Piano Roll", icon: <IconPiano size={15} /> },
@@ -2211,18 +2221,26 @@ export default function Studio() {
             </div>
 
             <button
-              onClick={aiSoundEngineer}
-              disabled={aiEngineerBusy || tracks.length === 0}
+              onClick={() => setTab("producer")}
+              disabled={tracks.length === 0}
               className="btn btn-primary !h-9 hidden sm:flex"
-              title="One-click mix + master by the AI sound engineer"
+              title="AI Producer — turn a hum or beatbox into a finished record"
             >
-              {aiEngineerBusy ? (
-                <span className="w-3.5 h-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-              ) : (
-                <IconSparkles size={14} />
-              )}
-              <span className="hidden md:inline">{aiEngineerBusy ? "Engineering…" : "AI Engineer"}</span>
+              <IconSparkles size={14} />
+              <span className="hidden md:inline">AI Producer</span>
             </button>
+
+            <button
+              onClick={() => setTab("producer")}
+              disabled={tracks.length === 0}
+              className="icon-btn sm:hidden disabled:opacity-40"
+              title="AI Producer"
+              aria-label="AI Producer"
+            >
+              <IconSparkles size={16} className="text-[#b9a6ff]" />
+            </button>
+
+            <CreditsPill compact />
 
             <button
               onClick={() => setProjectsOpen(true)}
@@ -2407,6 +2425,22 @@ export default function Studio() {
                 onSplitRange={(id, s, e) => splitRange(id, s, e)}
                 onDelete={removeTrack}
                 onMarkersChange={(m) => setMaster((mm) => ({ ...mm, markers: m }))}
+              />
+            )}
+            {tab === "producer" && (
+              <ProducerHub
+                tracks={tracks}
+                selectedId={selectedId}
+                onSelectTrack={setSelectedId}
+                onAddTrack={(buffer, name) => addTrack("instrumental", buffer, name)}
+                onUpdateTrack={updateTrack}
+                master={master}
+                onChangeMaster={(patch) => setMaster((m) => ({ ...m, ...patch }))}
+                onToast={notify}
+                onGoRecord={() => {
+                  setTab("tracks");
+                  setMobileNav(false);
+                }}
               />
             )}
             <div className={tab === "instrumental" ? "" : "hidden"}>
@@ -2653,17 +2687,13 @@ export default function Studio() {
 
       {/* AI floating action */}
       <button
-        onClick={aiSoundEngineer}
-        disabled={aiEngineerBusy || tracks.length === 0}
+        onClick={() => setTab("producer")}
+        disabled={tracks.length === 0}
         className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-3 md:bottom-6 md:right-6 z-30 h-12 pl-4 pr-4 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#2dd4bf] text-black font-semibold text-[12.5px] shadow-[0_12px_40px_-10px_rgba(124,92,255,0.9)] disabled:opacity-40 flex items-center gap-2 hover:brightness-110 transition"
-        title="AI Sound Engineer — mix & master this session"
+        title="AI Producer — hum it, get a finished record"
       >
-        {aiEngineerBusy ? (
-          <span className="w-4 h-4 rounded-full border-2 border-black/25 border-t-black animate-spin" />
-        ) : (
-          <IconSparkles size={16} />
-        )}
-        <span className="hidden sm:inline">{aiEngineerBusy ? "Engineering…" : "AI Engineer"}</span>
+        <IconSparkles size={16} />
+        <span className="hidden sm:inline">Producer</span>
       </button>
 
       {/* Toast */}
@@ -2708,6 +2738,8 @@ export default function Studio() {
           }
         }}
       />
+
+      <CreditsModal />
     </div>
   );
 }

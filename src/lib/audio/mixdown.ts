@@ -196,5 +196,7 @@ export function downloadBlob(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Large WAVs take a moment to be handed to the download manager; revoking
+  // too early aborts the transfer on mobile browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

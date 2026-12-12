@@ -306,8 +306,24 @@ export async function analyzeBuffer(
   };
 }
 
-/** Fast per-track metrics used to balance a mix before mastering. */
-export function quickTrackMetrics(buffer: AudioBuffer): QuickTrackMetrics {
+/** A-weighting power response, so band balance matches what the ear hears. */
+function aWeightPower(hz: number): number {
+  const f2 = hz * hz;
+  const num = 12194 * 12194 * f2 * f2;
+  const den =
+    (f2 + 20.6 * 20.6) *
+    Math.sqrt((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) *
+    (f2 + 12194 * 12194);
+  const db = 20 * Math.log10(num / den) + 2.0;
+  return Math.pow(10, db / 10);
+}
+
+/**
+ * Fast per-track metrics used to balance a mix before mastering.
+ * `weighting: "a"` reports band balance as perceived (used by the producer),
+ * while the default raw balance drives the EQ decisions of the sound engineer.
+ */
+export function quickTrackMetrics(buffer: AudioBuffer, weighting: "raw" | "a" = "raw"): QuickTrackMetrics {
   const sr = buffer.sampleRate;
   const len = buffer.length;
   const channels = buffer.numberOfChannels;
@@ -356,7 +372,7 @@ export function quickTrackMetrics(buffer: AudioBuffer): QuickTrackMetrics {
   for (let k = 1; k < half; k++) {
     const hz = k * binHz;
     if (hz < 20 || hz > 20000) continue;
-    const p = power[k];
+    const p = weighting === "a" ? power[k] * aWeightPower(hz) : power[k];
     total += p;
     weighted += hz * p;
     if (hz < 250) low += p;
